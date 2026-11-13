@@ -1,0 +1,1519 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import appCss from './styles.css?inline'
+import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor } from '@tiptap/react'
+import { InputRule, Node, mergeAttributes } from '@tiptap/core'
+import { isTauri } from '@tauri-apps/api/core'
+import StarterKit from '@tiptap/starter-kit'
+import Underline from '@tiptap/extension-underline'
+import Color from '@tiptap/extension-color'
+import { TextStyle, FontSize } from '@tiptap/extension-text-style'
+import Highlight from '@tiptap/extension-highlight'
+import Link from '@tiptap/extension-link'
+import Placeholder from '@tiptap/extension-placeholder'
+import Image from '@tiptap/extension-image'
+import { Table } from '@tiptap/extension-table'
+import TableRow from '@tiptap/extension-table-row'
+import TableHeader from '@tiptap/extension-table-header'
+import TableCell from '@tiptap/extension-table-cell'
+import TextAlign from '@tiptap/extension-text-align'
+import zumnariesLogo from './assets/zumnaries-logo.png'
+import {
+  AlignCenter, AlignLeft, AlignRight, Check, ChevronDown, ChevronRight, Code2, Eraser, File, FilePlus2, Folder, FolderPlus,
+  Image as ImageIcon, Link2, Minus, Quote, Table2, Video, Copy, Palette,
+  Keyboard, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings,
+  Sun, Moon, Trash2, Upload, X, Highlighter, FolderOpen, Printer, Download
+} from 'lucide-react'
+
+function contrastText(color) {
+  const hex = String(color || '').replace('#', '')
+  const full = hex.length === 3 ? hex.split('').map(c => c + c).join('') : hex
+  if (!/^[0-9a-f]{6}$/i.test(full)) return '#000000'
+  const [r, g, b] = [0, 2, 4].map(i => {
+    const channel = parseInt(full.slice(i, i + 2), 16) / 255
+    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff'
+}
+
+const ContrastHighlight = Highlight.extend({
+  addAttributes() {
+    return {
+      color: {
+        default: null,
+        parseHTML: element => element.getAttribute('data-color') || element.style.backgroundColor || null,
+        renderHTML: attrs => attrs.color
+          ? { 'data-color': attrs.color, style: `background-color: ${attrs.color}; color: ${contrastText(attrs.color)}` }
+          : {}
+      }
+    }
+  }
+})
+
+// Ensures highlights saved before contrast support still get readable text in exports.
+function normalizeHighlights(html) {
+  const doc = new DOMParser().parseFromString(html || '', 'text/html')
+  doc.querySelectorAll('mark[data-color]').forEach(mark => {
+    const color = mark.getAttribute('data-color')
+    mark.style.backgroundColor = color
+    mark.style.color = contrastText(color)
+  })
+  return doc.body.innerHTML
+}
+
+const defaultSettings = {
+  accent: '#1de9b6',
+  headingColors: { h1: '#d8e4e6', h2: '#b8d0d2', h3: '#9fc0c4', h4: '#8eb0b6', h5: '#7fa2aa', h6: '#71949d' },
+  headingColor: '#d8e4e6',
+  boldColor: '#d3a84f',
+  highlightColor: '#fde047',
+  density: 'comfortable',
+  defaultAlign: 'left',
+  defaultDirection: 'ltr',
+  dark: true,
+  accentChosen: false
+}
+const colorPresets = [
+  '#000000', '#ffffff', '#334155', '#64748b',
+  '#14532d', '#166534', '#15803d', '#16a34a', '#059669', '#10b981', '#14b8a6', '#84cc16', '#a3e635', '#6ee7b7', '#39ff14',
+  '#06b6d4', '#22d3ee', '#0e7490', '#2563eb', '#60a5fa',
+  '#eab308', '#fde047', '#f97316', '#fb923c', '#f43f5e', '#fb7185', '#f472b6',
+  '#b91c1c', '#be185d', '#c084fc'
+]
+
+const VideoNode = Node.create({
+  name: 'video',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: true,
+  addAttributes: () => ({
+    src: { default: '' },
+    controls: { default: true },
+    align: { default: 'left' },
+    width: { default: '100%' },
+    height: { default: null }
+  }),
+  parseHTML: () => [{ tag: 'video[data-video-src]', getAttrs: node => ({ src: node.getAttribute('data-video-src'), align: node.getAttribute('data-align') || 'left', width: node.getAttribute('width') || '100%', height: node.getAttribute('height') || null }) }],
+  renderHTML: ({ node }) => ['video', { 'data-video-src': node.attrs.src, src: node.attrs.src, controls: 'controls', preload: 'metadata', 'data-align': node.attrs.align, width: node.attrs.width, height: node.attrs.height || undefined, class: `media-align-${node.attrs.align}` }],
+  addNodeView: () => ReactNodeViewRenderer(ResizableMediaView)
+})
+
+const MediaImage = Image.extend({
+  addAttributes() {
+    return {
+      ...(this.parent?.() || {}),
+      align: { default: 'left', parseHTML: element => element.getAttribute('data-align') || 'left', renderHTML: attrs => ({ 'data-align': attrs.align, class: `media-align-${attrs.align}` }) },
+      width: { default: '100%', parseHTML: element => element.getAttribute('width') || '100%', renderHTML: attrs => ({ width: attrs.width }) },
+      height: { default: null, parseHTML: element => element.getAttribute('height') || null, renderHTML: attrs => ({ height: attrs.height || undefined }) }
+    }
+  },
+  addNodeView: () => ReactNodeViewRenderer(ResizableMediaView)
+})
+
+function ResizableMediaView({ node, updateAttributes }) {
+  const mediaRef = useRef(null)
+  const resizeRef = useRef(null)
+  const [active, setActive] = useState(false)
+  const beginResize = (event, direction) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const media = mediaRef.current
+    if (!media) return
+    const rect = media.getBoundingClientRect()
+    resizeRef.current = { direction, startX: event.clientX, startY: event.clientY, width: rect.width, height: rect.height, ratio: rect.width / Math.max(1, rect.height), free: event.altKey }
+    setActive(true)
+    const move = moveEvent => {
+      const state = resizeRef.current
+      if (!state) return
+      const horizontal = state.direction.includes('e') ? moveEvent.clientX - state.startX : state.startX - moveEvent.clientX
+      const vertical = state.direction.includes('s') ? moveEvent.clientY - state.startY : state.startY - moveEvent.clientY
+      let width = Math.max(96, Math.min(1400, state.width + horizontal))
+      let height = Math.max(64, Math.min(1000, state.height + vertical))
+      if (!state.free) height = width / state.ratio
+      updateAttributes({ width: `${Math.round(width)}px`, height: `${Math.round(height)}px` })
+    }
+    const finish = () => {
+      resizeRef.current = null
+      setActive(false)
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', finish)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', finish, { once: true })
+  }
+  const mediaStyle = { width: node.attrs.width || '100%', height: node.attrs.height || 'auto' }
+  const media = node.type.name === 'video'
+    ? <video ref={mediaRef} src={node.attrs.src} controls preload="metadata" style={mediaStyle} data-video-src={node.attrs.src} />
+    : <img ref={mediaRef} src={node.attrs.src} alt={node.attrs.alt || ''} style={mediaStyle} />
+  return <NodeViewWrapper className={`resizable-media media-align-${node.attrs.align || 'left'} ${active ? 'is-resizing' : ''}`} onPointerDown={() => setActive(true)}>
+    {media}
+    <span className="resize-handle resize-handle-nw" onPointerDown={event => beginResize(event, 'nw')} />
+    <span className="resize-handle resize-handle-ne" onPointerDown={event => beginResize(event, 'ne')} />
+    <span className="resize-handle resize-handle-sw" onPointerDown={event => beginResize(event, 'sw')} />
+    <span className="resize-handle resize-handle-se" onPointerDown={event => beginResize(event, 'se')} />
+  </NodeViewWrapper>
+}
+
+function useLocalState(key, initial) {
+  const [value, setValue] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(key)) ?? initial } catch { return initial }
+  })
+  useEffect(() => localStorage.setItem(key, JSON.stringify(value)), [key, value])
+  return [value, setValue]
+}
+
+const VAULT_DB_NAME = 'uninotes-vault-storage'
+const VAULT_DB_VERSION = 1
+const VAULT_STORE = 'handles'
+
+const isTauriRuntime = () => isTauri()
+
+function errorMessage(error, fallback) {
+  if (typeof error === 'string') return error
+  if (error?.message) return error.message
+  if (error?.cause) return errorMessage(error.cause, fallback)
+  return fallback
+}
+let nativeApisPromise
+async function nativeApis() {
+  if (!nativeApisPromise) {
+    nativeApisPromise = Promise.all([
+      import('@tauri-apps/plugin-dialog'),
+      import('@tauri-apps/plugin-fs'),
+      import('@tauri-apps/api/path')
+    ]).then(([dialog, fs, path]) => ({ ...fs, ...dialog, join: path.join }))
+  }
+  return nativeApisPromise
+}
+
+function nativeDirectory(path, name = path.split(/[\\/]/).pop() || path) {
+  const directory = {
+    kind: 'native-directory',
+    path,
+    name,
+    async getFileHandle(fileName) {
+      const { readTextFile, join } = await nativeApis()
+      const filePath = await join(path, fileName)
+      try { await readTextFile(filePath); return nativeFile(filePath, fileName, directory) } catch (error) {
+        if (error?.message && !/not found|no such file|cannot find/i.test(error.message)) throw error
+        throw Object.assign(new Error(`File not found: ${fileName}`), { name: 'NotFoundError' })
+      }
+    },
+    async getDirectoryHandle(folderName, options = {}) {
+      const { mkdir, join } = await nativeApis()
+      const folderPath = await join(path, folderName)
+      if (options.create) await mkdir(folderPath, { recursive: true })
+      return nativeDirectory(folderPath, folderName)
+    },
+    async removeEntry(entryName, options = {}) {
+      const { remove, join } = await nativeApis()
+      await remove(await join(path, entryName), { recursive: Boolean(options.recursive) })
+    }
+  }
+  return directory
+}
+
+function nativeFile(path, name, parentHandle) {
+  return { kind: 'native-file', path, name, parentHandle }
+}
+
+function supportsFileSystemAccess() {
+  return isTauriRuntime() || (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function' && typeof indexedDB !== 'undefined')
+}
+
+function openVaultDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(VAULT_DB_NAME, VAULT_DB_VERSION)
+    request.onupgradeneeded = () => request.result.createObjectStore(VAULT_STORE)
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error || new Error('Unable to open vault storage.'))
+  })
+}
+
+async function storeVaultHandle(handle) {
+  if (isTauriRuntime()) {
+    localStorage.setItem('uninotes-native-vault-path', handle.path)
+    return
+  }
+  const db = await openVaultDatabase()
+  await new Promise((resolve, reject) => {
+    const request = db.transaction(VAULT_STORE, 'readwrite').objectStore(VAULT_STORE).put(handle, 'active')
+    request.onsuccess = resolve
+    request.onerror = () => reject(request.error || new Error('Unable to remember the vault folder.'))
+  })
+  db.close()
+}
+
+async function loadVaultHandle() {
+  if (isTauriRuntime()) {
+    const path = localStorage.getItem('uninotes-native-vault-path')
+    return path ? nativeDirectory(path) : null
+  }
+  const db = await openVaultDatabase()
+  const handle = await new Promise((resolve, reject) => {
+    const request = db.transaction(VAULT_STORE).objectStore(VAULT_STORE).get('active')
+    request.onsuccess = () => resolve(request.result || null)
+    request.onerror = () => reject(request.error || new Error('Unable to restore the vault folder.'))
+  })
+  db.close()
+  return handle
+}
+
+async function clearVaultHandle() {
+  if (isTauriRuntime()) {
+    localStorage.removeItem('uninotes-native-vault-path')
+    return
+  }
+  const db = await openVaultDatabase()
+  await new Promise((resolve, reject) => {
+    const request = db.transaction(VAULT_STORE, 'readwrite').objectStore(VAULT_STORE).delete('active')
+    request.onsuccess = resolve
+    request.onerror = () => reject(request.error || new Error('Unable to forget the vault folder.'))
+  })
+  db.close()
+}
+
+async function ensureVaultPermission(handle, request = false) {
+  if (!handle) return false
+  const options = { mode: 'readwrite' }
+  if (typeof handle.queryPermission === 'function' && await handle.queryPermission(options) === 'granted') return true
+  if (request && typeof handle.requestPermission === 'function') return (await handle.requestPermission(options)) === 'granted'
+  return false
+}
+
+function noteFileName(title) {
+  const safe = String(title || 'Untitled note').trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/\.+$/, '') || 'Untitled note'
+  return `${safe}.html`
+}
+
+function stripHtmlDocument(source) {
+  const parser = new DOMParser()
+  const doc = parser.parseFromString(source, 'text/html')
+  const body = doc.body
+  return {
+    content: body?.innerHTML || source,
+    title: doc.querySelector('title')?.textContent?.trim() || '',
+    defaultAlign: body?.dataset.defaultAlign || body?.style.textAlign || 'left',
+    defaultDirection: body?.dir || body?.style.direction || 'ltr'
+  }
+}
+
+async function scanVault(directoryHandle, onFolder) {
+  if (directoryHandle?.kind === 'native-directory') {
+    const { readDir, readTextFile, join } = await nativeApis()
+    const scannedNotes = []
+    const folderNames = new Set()
+    async function visit(handle, path = '') {
+      const entries = await readDir(handle.path)
+      for (const entry of entries) {
+        const entryPath = await join(handle.path, entry.name)
+        if (entry.isDirectory) {
+          const nextPath = path ? `${path}/${entry.name}` : entry.name
+          const child = nativeDirectory(entryPath, entry.name)
+          folderNames.add(nextPath)
+          onFolder?.(nextPath, child)
+          await visit(child, nextPath)
+          continue
+        }
+        if (!/\.(html?|md|txt)$/i.test(entry.name)) continue
+        const source = await readTextFile(entryPath)
+        const parsed = /\.(html?)$/i.test(entry.name) ? stripHtmlDocument(source) : { content: `<p>${source.replace(/[&<>]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[value]))}</p>`, title: '', defaultAlign: 'left', defaultDirection: 'ltr' }
+        const fileHandle = nativeFile(entryPath, entry.name, handle)
+        scannedNotes.push({
+          id: `${path}/${entry.name}`,
+          title: parsed.title || entry.name.replace(/\.(html?|md|txt)$/i, ''),
+          fileName: entry.name,
+          folder: path,
+          parentHandle: handle,
+          fileHandle,
+          content: parsed.content,
+          defaultAlign: parsed.defaultAlign,
+          defaultDirection: parsed.defaultDirection,
+          updated: 'Saved'
+        })
+      }
+    }
+    await visit(directoryHandle)
+    return { notes: scannedNotes, folders: [...folderNames].sort() }
+  }
+  const scannedNotes = []
+  const folderNames = new Set()
+  async function visit(handle, path = '') {
+    for await (const [name, entry] of handle.entries()) {
+      if (entry.kind === 'directory') {
+        const nextPath = path ? `${path}/${name}` : name
+        folderNames.add(nextPath)
+        onFolder?.(nextPath, entry)
+        await visit(entry, nextPath)
+        continue
+      }
+      if (!/\.(html?|md|txt)$/i.test(name)) continue
+      const file = await entry.getFile()
+      const source = await file.text()
+      const parsed = /\.(html?)$/i.test(name) ? stripHtmlDocument(source) : { content: `<p>${source.replace(/[&<>]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[value]))}</p>`, title: '', defaultAlign: 'left', defaultDirection: 'ltr' }
+      const title = parsed.title || name.replace(/\.(html?|md|txt)$/i, '')
+      scannedNotes.push({
+        id: `${path}/${name}`,
+        title,
+        fileName: name,
+        folder: path,
+        parentHandle: handle,
+        fileHandle: entry,
+        content: parsed.content,
+        defaultAlign: parsed.defaultAlign,
+        defaultDirection: parsed.defaultDirection,
+        updated: 'Saved'
+      })
+    }
+  }
+  await visit(directoryHandle)
+  return { notes: scannedNotes, folders: [...folderNames].sort() }
+}
+
+async function writeNoteFile(note, patch = {}) {
+  const next = { ...note, ...patch }
+  if (!next.parentHandle || !next.fileName) throw new Error('This note is not attached to a local file.')
+  if (next.parentHandle.kind === 'native-directory') {
+    const { join, writeTextFile } = await nativeApis()
+    const path = next.fileHandle?.path || await join(next.parentHandle.path, next.fileName)
+    const title = next.title || 'Untitled note'
+    const align = next.defaultAlign || 'left'
+    const direction = next.defaultDirection || 'ltr'
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title.replace(/[&<>"]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[value]))}</title></head><body data-default-align="${align}" dir="${direction}" style="text-align:${align};direction:${direction}">${next.content || '<p></p>'}</body></html>`
+    await writeTextFile(path, html)
+    return { ...next, fileHandle: nativeFile(path, next.fileName, next.parentHandle) }
+  }
+  const fileHandle = next.fileHandle || await next.parentHandle.getFileHandle(next.fileName, { create: true })
+  const writable = await fileHandle.createWritable()
+  const title = next.title || 'Untitled note'
+  const align = next.defaultAlign || 'left'
+  const direction = next.defaultDirection || 'ltr'
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title.replace(/[&<>"]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[value]))}</title></head><body data-default-align="${align}" dir="${direction}" style="text-align:${align};direction:${direction}">${next.content || '<p></p>'}</body></html>`
+  await writable.write(html)
+  await writable.close()
+  return { ...next, fileHandle }
+}
+
+async function renameNoteFile(note, nextTitle) {
+  const nextFileName = noteFileName(nextTitle)
+  if (nextFileName === note.fileName) return note
+  if (note.parentHandle?.kind === 'native-directory') {
+    const { join, readTextFile, remove } = await nativeApis()
+    const nextPath = await join(note.parentHandle.path, nextFileName)
+    try { await readTextFile(nextPath); throw new Error(`A note named “${nextTitle}” already exists.`) } catch (error) {
+      if (error?.message?.includes('already exists')) throw error
+    }
+    const renamed = await writeNoteFile({ ...note, title: nextTitle, fileName: nextFileName, fileHandle: nativeFile(nextPath, nextFileName, note.parentHandle) })
+    await remove(note.fileHandle.path)
+    return { ...renamed, id: `${note.folder}/${nextFileName}` }
+  }
+  try {
+    await note.parentHandle.getFileHandle(nextFileName)
+    throw new Error(`A note named “${nextTitle}” already exists.`)
+  } catch (error) {
+    if (error?.name !== 'NotFoundError' && !error?.message?.includes('already exists')) throw error
+  }
+  const nextFileHandle = await note.parentHandle.getFileHandle(nextFileName, { create: true })
+  const renamed = await writeNoteFile({ ...note, title: nextTitle, fileName: nextFileName, fileHandle: nextFileHandle })
+  await note.parentHandle.removeEntry(note.fileName)
+  return { ...renamed, id: `${note.folder}/${nextFileName}` }
+}
+
+function MathNodeView({ node, getPos }) {
+  const fieldRef = useRef(null)
+  useEffect(() => {
+    if (fieldRef.current && fieldRef.current.value !== node.attrs.latex) fieldRef.current.value = node.attrs.latex
+  }, [node.attrs.latex])
+  const openEditor = event => {
+    event.preventDefault()
+    event.stopPropagation()
+    const position = typeof getPos === 'function' ? getPos() : null
+    if (typeof position === 'number') window.dispatchEvent(new CustomEvent('uninotes:open-math', { detail: { position } }))
+  }
+  return <NodeViewWrapper className={`math-node ${node.attrs.display ? 'math-block' : 'math-inline'}`} data-math-position={typeof getPos === 'function' ? getPos() : ''} onPointerDownCapture={openEditor} onClickCapture={openEditor}>
+    <math-field ref={fieldRef} read-only="true" virtual-keyboard-mode="manual" smart-mode="true" />
+  </NodeViewWrapper>
+}
+
+function EquationDock({ equation, onChange, onApply, onClose }) {
+  const fieldRef = useRef(null)
+  useEffect(() => {
+    const field = fieldRef.current
+    if (!field) return
+    field.value = equation.latex
+    field.focus()
+    const handleInput = () => onChange(field.value)
+    field.addEventListener('input', handleInput)
+    return () => field.removeEventListener('input', handleInput)
+  }, [equation.latex, onChange])
+  const toggleKeyboard = () => fieldRef.current?.executeCommand?.('toggleVirtualKeyboard')
+  return <div className="equation-dock" role="dialog" aria-label="Equation editor">
+    <div className="equation-dock-heading">
+      <div><strong>{equation.isNew ? 'Insert equation' : 'Edit equation'}</strong></div>
+      <button className="equation-close" onClick={onClose} aria-label="Cancel equation editing"><X size={17} /></button>
+    </div>
+    <div className="equation-dock-body">
+      <math-field ref={fieldRef} virtual-keyboard-mode="manual" smart-mode="true" aria-label="Equation LaTeX editor" />
+      <button className="equation-keyboard" onClick={toggleKeyboard} title="Toggle virtual keyboard" aria-label="Toggle virtual keyboard"><Keyboard size={17} /></button>
+      <button className="equation-apply" onClick={onApply}>{equation.isNew ? 'Insert equation' : 'Apply changes'}<Check size={15} /></button>
+    </div>
+  </div>
+}
+
+const MathNode = Node.create({
+  name: 'math',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes: () => ({ latex: { default: 'x^2 + y^2 = z^2' }, display: { default: false } }),
+  parseHTML: () => [
+    { tag: 'span[data-math-inline]', getAttrs: node => ({ latex: node.getAttribute('data-math-inline'), display: false }) },
+    { tag: 'div[data-math-block]', getAttrs: node => ({ latex: node.getAttribute('data-math-block'), display: true }) }
+  ],
+  renderHTML: ({ node, HTMLAttributes }) => node.attrs.display
+    ? ['div', mergeAttributes(HTMLAttributes, { 'data-math-block': node.attrs.latex })]
+    : ['span', mergeAttributes(HTMLAttributes, { 'data-math-inline': node.attrs.latex })],
+  addNodeView: () => ReactNodeViewRenderer(MathNodeView),
+  addInputRules: () => [
+    new InputRule({ find: /(?:^|\s)\$\$([\s\S]+?)\$\$$/, handler: ({ state, range, match }) => {
+      const prefix = match[0].startsWith(' ') ? ' ' : ''
+      const node = state.schema.nodes.math.create({ latex: match[1], display: true })
+      state.tr.replaceWith(range.from, range.to, prefix ? [state.schema.text(prefix), node] : node)
+    }}),
+    new InputRule({ find: /(?:^|\s)\$([^$\n]+?)\$$/, handler: ({ state, range, match }) => {
+      const prefix = match[0].startsWith(' ') ? ' ' : ''
+      const node = state.schema.nodes.math.create({ latex: match[1], display: false })
+      state.tr.replaceWith(range.from, range.to, prefix ? [state.schema.text(prefix), node] : node)
+    }})
+  ]
+})
+
+function IconButton({ label, children, active, onClick, style }) {
+  return <button className={`icon-button ${active ? 'active' : ''}`} title={label} aria-label={label} onClick={onClick} style={style}>{children}</button>
+}
+
+function ColorPicker({ label, value, onChange, compact = false }) {
+  const inputRef = useRef(null)
+  const rootRef = useRef(null)
+  const popRef = useRef(null)
+  const [anchor, setAnchor] = useState(null)
+  const open = !!anchor
+  const setOpen = next => {
+    if (!next) return setAnchor(null)
+    const rect = rootRef.current?.getBoundingClientRect()
+    if (rect) setAnchor({ top: rect.bottom + 6, left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)) })
+  }
+  useEffect(() => {
+    if (!compact || !open) return
+    const dismiss = event => {
+      if (event.key === 'Escape' || (event.type === 'pointerdown' && !rootRef.current?.contains(event.target) && !popRef.current?.contains(event.target))) setAnchor(null)
+    }
+    window.addEventListener('keydown', dismiss)
+    window.addEventListener('pointerdown', dismiss)
+    return () => { window.removeEventListener('keydown', dismiss); window.removeEventListener('pointerdown', dismiss) }
+  }, [compact, open])
+  const controls = <div className="color-swatches">
+    {colorPresets.map(color => <button key={color} type="button" className={`color-preset ${(value || '').toLowerCase() === color ? 'selected' : ''}`} style={{ backgroundColor: color }} aria-label={`${label} ${color}`} onClick={() => { onChange(color); if (compact) setOpen(false) }} />)}
+    <button type="button" className="color-custom" onClick={() => inputRef.current?.click()}>Custom</button>
+    <input ref={inputRef} className="color-custom-input" type="color" value={value} onChange={event => { onChange(event.target.value); if (compact) setOpen(false) }} aria-label={`Custom ${label}`} />
+  </div>
+  if (compact) return <div ref={rootRef} className="color-picker color-picker-compact" aria-label={label}>
+    <button type="button" className="color-toggle"     onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${label} palette`}><Palette size={14} style={{ color: value }} /><span className="color-toggle-dot" style={{ backgroundColor: value }} /></button>
+        {open && createPortal(<div ref={popRef} className="color-popover" style={{ position: 'fixed', top: anchor.top, left: anchor.left, right: 'auto', zIndex: 2000 }}>{controls}</div>, rootRef.current?.closest('.app-shell') || document.body)}
+  </div>
+  return <div className="color-picker" aria-label={label}>
+    <span className="color-picker-label">{label}</span>
+    {controls}
+  </div>
+}
+
+function HighlightButton({ editor, color, onColorChange }) {
+  const rootRef = useRef(null)
+  const popRef = useRef(null)
+  const inputRef = useRef(null)
+  const [anchor, setAnchor] = useState(null)
+  const openPicker = () => {
+    const rect = rootRef.current?.getBoundingClientRect()
+    if (!rect) return
+    setAnchor({ top: rect.bottom + 6, left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)) })
+  }
+  useEffect(() => {
+    if (!anchor) return
+    const dismiss = event => {
+      if (event.key === 'Escape' || (event.type === 'pointerdown' && !rootRef.current?.contains(event.target) && !popRef.current?.contains(event.target))) setAnchor(null)
+    }
+    window.addEventListener('keydown', dismiss)
+    window.addEventListener('pointerdown', dismiss)
+    return () => { window.removeEventListener('keydown', dismiss); window.removeEventListener('pointerdown', dismiss) }
+  }, [anchor])
+  const choose = next => {
+    onColorChange(next)
+    editor.chain().focus().setHighlight({ color: next }).run()
+    setAnchor(null)
+  }
+  const host = rootRef.current?.closest('.app-shell') || document.body
+  return <div ref={rootRef} className="color-picker color-picker-compact highlight-control" onContextMenu={event => { event.preventDefault(); event.stopPropagation(); openPicker() }}>
+    <button type="button" className={`icon-button ${editor.isActive('highlight') ? 'active' : ''}`} title="Highlight (right-click for colors)" aria-label="Highlight"
+      onClick={() => editor.chain().focus().toggleHighlight({ color }).run()}>
+      <Highlighter size={15} style={{ color }} />
+    </button>
+    <button type="button" className="highlight-colors" title="Highlight colors" aria-label="Highlight colors" aria-haspopup="true" aria-expanded={!!anchor} onClick={() => anchor ? setAnchor(null) : openPicker()}><span className="color-toggle-dot" style={{ backgroundColor: color }} /></button>
+    {anchor && createPortal(<div ref={popRef} className="color-popover" style={{ position: 'fixed', top: anchor.top, left: anchor.left, right: 'auto', zIndex: 2000 }}><div className="color-swatches">
+      {colorPresets.map(preset => <button key={preset} type="button" className={`color-preset ${color.toLowerCase() === preset ? 'selected' : ''}`} style={{ backgroundColor: preset }} aria-label={`Highlight ${preset}`} onClick={() => choose(preset)} />)}
+      <button type="button" className="color-custom" onClick={() => inputRef.current?.click()}>Custom</button>
+      <input ref={inputRef} className="color-custom-input" type="color" value={color} onChange={event => choose(event.target.value)} aria-label="Custom highlight color" />
+    </div></div>, host)}
+  </div>
+}
+
+function SelectionMenu({ editor, settings, setSettings }) {
+  const [visible, setVisible] = useState(false)
+  const [position, setPosition] = useState({ top: 0, left: 0 })
+  useEffect(() => {
+    const update = () => {
+      const { from, to } = editor.state.selection
+      if (from === to) return setVisible(false)
+      const start = editor.view.coordsAtPos(from)
+      const end = editor.view.coordsAtPos(to)
+      setPosition({ top: Math.max(10, start.top - 48), left: Math.max(130, Math.min(window.innerWidth - 130, (start.left + end.right) / 2)) })
+      setVisible(true)
+    }
+    editor.on('selectionUpdate', update)
+    return () => editor.off('selectionUpdate', update)
+  }, [editor])
+  if (!visible) return null
+  return <div className="selection-menu" style={{ top: position.top, left: position.left }}>
+    <IconButton label="Bold" active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}><b>B</b></IconButton>
+    <IconButton label="Italic" active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}><i>I</i></IconButton>
+    <IconButton label="Underline" active={editor.isActive('underline')} onClick={() => editor.chain().focus().toggleUnderline().run()}><u>U</u></IconButton>
+    <ColorPicker compact label="Text color" value={lastTextColor(settings)} onChange={color => { setSettings(current => ({ ...current, textColor: color })); editor.chain().focus().setColor(color).run() }} />
+    <HighlightButton editor={editor} color={settings.highlightColor || defaultSettings.highlightColor} onColorChange={highlightColor => setSettings(current => ({ ...current, highlightColor }))} />
+  </div>
+}
+
+function lastTextColor(settings) {
+  return settings.textColor || (settings.dark === false ? '#202936' : '#d8dce6')
+}
+
+function ContextMenu({ menu, onClose }) {
+  const firstItem = useRef(null)
+  useEffect(() => {
+    const dismiss = event => {
+      if (event.key === 'Escape' || event.type === 'pointerdown') onClose()
+    }
+    window.addEventListener('keydown', dismiss)
+    window.addEventListener('pointerdown', dismiss)
+    return () => { window.removeEventListener('keydown', dismiss); window.removeEventListener('pointerdown', dismiss) }
+  }, [onClose])
+  useEffect(() => { firstItem.current?.focus() }, [menu])
+  if (!menu) return null
+  return <div className="context-menu" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
+    <div className="context-menu-title">{menu.title}</div>
+    {menu.items.map((item, index) => <button ref={index === 0 ? firstItem : null} key={item.label} disabled={item.disabled} onClick={() => { item.action(); onClose() }}><item.icon size={15} /><span>{item.label}</span><kbd>{item.shortcut || ''}</kbd></button>)}
+  </div>
+}
+
+function htmlTextContent(html) {
+  const doc = new DOMParser().parseFromString(html || '', 'text/html')
+  return doc.body?.textContent || ''
+}
+
+function countTextMatches(text, query) {
+  if (!query) return 0
+  return text.toLocaleLowerCase().split(query.toLocaleLowerCase()).length - 1
+}
+
+function replaceHtmlText(html, query, replacement) {
+  if (!query) return { html, count: 0 }
+  const doc = new DOMParser().parseFromString(html || '', 'text/html')
+  const matcher = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+  let count = 0
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+  let node
+  while ((node = walker.nextNode())) {
+    const value = node.nodeValue || ''
+    const matches = value.match(matcher)
+    if (!matches) continue
+    count += matches.length
+    node.nodeValue = value.replace(matcher, replacement)
+  }
+  return { html: doc.body?.innerHTML || html, count }
+}
+
+function SearchPanel({ notes, selectedId, initialScope, replaceMode, onClose, onSelectNote, onReplace }) {
+  const [query, setQuery] = useState('')
+  const [replacement, setReplacement] = useState('')
+  const scope = initialScope === 'vault' ? 'vault' : 'note'
+  const selectedNote = notes.find(note => note.id === selectedId) || notes[0]
+  const candidates = scope === 'vault' ? notes : selectedNote ? [selectedNote] : []
+  const results = candidates.map(note => ({ note, count: countTextMatches(htmlTextContent(note.content), query) })).filter(result => result.count > 0)
+  const total = results.reduce((sum, result) => sum + result.count, 0)
+  useEffect(() => {
+    const close = event => event.key === 'Escape' && onClose()
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [onClose])
+  return <div className="search-overlay" onPointerDown={event => event.target === event.currentTarget && onClose()}>
+    <section className="search-panel" role="dialog" aria-modal="true" aria-labelledby="search-title" onPointerDown={event => event.stopPropagation()}>
+      <header><div><b id="search-title">{replaceMode ? 'Replace text' : 'Find text'}</b><small>{scope === 'vault' ? 'Across all notes in this vault' : 'Within the current note'}</small></div><button onClick={onClose} aria-label="Close search"><X size={18} /></button></header>
+      <label>Search<input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Enter text to find" /></label>
+      {replaceMode && <label>Replace with<input value={replacement} onChange={event => setReplacement(event.target.value)} placeholder="Replacement text" /></label>}
+      <div className="search-summary">{query ? `${total} match${total === 1 ? '' : 'es'} in ${results.length} note${results.length === 1 ? '' : 's'}` : 'Type a query to search.'}</div>
+      <div className="search-results">{results.map(({ note, count }) => <button key={note.id} onClick={() => onSelectNote(note.id)}><span>{note.title}</span><em>{count}</em></button>)}{query && !results.length && <p>No matches found.</p>}</div>
+      {replaceMode && <button className="search-replace" disabled={!query || !total} onClick={() => onReplace({ query, replacement, scope })}>Replace all</button>}
+    </section>
+  </div>
+}
+
+function Toolbar({ editor, settings, setSettings, onRawHtml, onInsertMath, onInsertMedia, onMediaAlign }) {
+  if (!editor) return null
+  const heading = editor.getAttributes('heading').level
+  const textColor = lastTextColor(settings)
+  const highlightColor = settings.highlightColor || defaultSettings.highlightColor
+  const fontSize = editor.getAttributes('textStyle').fontSize || 'normal'
+  return <div className="toolbar">
+    <select aria-label="Block style" value={heading ? `h${heading}` : 'p'} onChange={e => {
+      const v = e.target.value
+      v === 'p' ? editor.chain().focus().setParagraph().run() : editor.chain().focus().toggleHeading({ level: Number(v.slice(1)) }).run()
+    }}>
+      <option value="p">Paragraph</option>{[1, 2, 3, 4, 5, 6].map(level => <option key={level} value={`h${level}`}>Heading {level}</option>)}
+    </select>
+    <select aria-label="Text size" value={fontSize} onChange={e => {
+      e.target.value === 'normal' ? editor.chain().focus().unsetFontSize().run() : editor.chain().focus().setFontSize(e.target.value).run()
+    }}><option value="normal">Size</option>{['12px', '14px', '16px', '18px', '20px', '24px', '32px', '48px'].map(size => <option key={size} value={size}>{size.replace('px', '')}</option>)}{fontSize !== 'normal' && !['12px', '14px', '16px', '18px', '20px', '24px', '32px', '48px'].includes(fontSize) && <option value={fontSize}>{fontSize}</option>}</select>
+    <span className="toolbar-separator" />
+    <IconButton label="Bold" active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}><b>B</b></IconButton>
+    <IconButton label="Italic" active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}><i>I</i></IconButton>
+    <IconButton label="Underline" active={editor.isActive('underline')} onClick={() => editor.chain().focus().toggleUnderline().run()}><u>U</u></IconButton>
+    <IconButton label="Strike" active={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()}>S̶</IconButton>
+    <ColorPicker compact label="Text color" value={textColor} onChange={color => { setSettings(current => ({ ...current, textColor: color })); editor.chain().focus().setColor(color).run() }} />
+    <HighlightButton editor={editor} color={highlightColor} onColorChange={color => setSettings(current => ({ ...current, highlightColor: color }))} />
+    <span className="toolbar-separator" />
+    <IconButton label="Bullet list" active={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>•☷</IconButton>
+    <IconButton label="Numbered list" active={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>1.</IconButton>
+    <IconButton label="Inline equation (Alt+=)" onClick={() => onInsertMath(false)}>∑</IconButton>
+    <IconButton label="Block equation (Alt+Shift+=)" onClick={() => onInsertMath(true)}>∫</IconButton>
+    <IconButton label="Code block" active={editor.isActive('codeBlock')} onClick={() => editor.chain().focus().toggleCodeBlock().run()}><Code2 size={15} /></IconButton>
+    <IconButton label="Block quote" active={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}><Quote size={15} /></IconButton>
+    <IconButton label="Insert table" onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}><Table2 size={15} /></IconButton>
+    <IconButton label="Insert image" onClick={() => onInsertMedia('image')}><ImageIcon size={15} /></IconButton>
+    <IconButton label="Insert video" onClick={() => onInsertMedia('video')}><Video size={15} /></IconButton>
+    <IconButton label="Align media left" onClick={() => onMediaAlign('left')}><AlignLeft size={15} /></IconButton>
+    <IconButton label="Align media center" onClick={() => onMediaAlign('center')}><AlignCenter size={15} /></IconButton>
+    <IconButton label="Align media right" onClick={() => onMediaAlign('right')}><AlignRight size={15} /></IconButton>
+    <IconButton label="Clear formatting" onClick={() => editor.chain().focus().clearNodes().unsetAllMarks().run()}><Eraser size={15} /></IconButton>
+    <span className="toolbar-spacer" /><button className="raw-toggle" onClick={onRawHtml}>HTML</button>
+  </div>
+}
+
+function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
+  const [raw, setRaw] = useState(false)
+  const [rawHtml, setRawHtml] = useState(note.content)
+  const [equation, setEquation] = useState(null)
+  const [contextMenu, setContextMenu] = useState(null)
+  const saveTimer = useRef()
+  const equationRef = useRef(null)
+  useEffect(() => { equationRef.current = equation }, [equation])
+  const openEquation = (position, node, isNew = false) => setEquation({
+    position,
+    latex: node.attrs.latex,
+    originalLatex: node.attrs.latex,
+    display: node.attrs.display,
+    isNew
+  })
+  const closeEquation = () => {
+    if (equation?.isNew && editor) {
+      const node = editor.state.doc.nodeAt(equation.position)
+      if (node?.type.name === 'math') editor.commands.deleteRange({ from: equation.position, to: equation.position + node.nodeSize })
+    }
+    setEquation(null)
+  }
+  const applyEquation = () => {
+    if (!equation || !editor) return
+    editor.commands.command(({ tr }) => {
+      const node = tr.doc.nodeAt(equation.position)
+      if (!node || node.type.name !== 'math') return false
+      tr.setNodeMarkup(equation.position, undefined, { ...node.attrs, latex: equation.latex })
+      return true
+    })
+    setEquation(null)
+  }
+  const insertMath = display => {
+    if (!editor) return
+    const position = editor.state.selection.from
+    const node = editor.state.schema.nodes.math.create({ latex: '', display })
+    editor.view.dispatch(editor.state.tr.replaceSelectionWith(node))
+    openEquation(position, node, true)
+  }
+  const insertMedia = type => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = type === 'image' ? 'image/*' : 'video/*'
+    input.onchange = () => {
+      const file = input.files?.[0]
+      if (!file || !editor) return
+      const reader = new FileReader()
+      reader.onload = () => {
+        const src = String(reader.result)
+        if (type === 'image') editor.chain().focus().setImage({ src, alt: file.name }).run()
+        else editor.chain().focus().insertContent({ type: 'video', attrs: { src } }).run()
+      }
+      reader.readAsDataURL(file)
+    }
+    input.click()
+  }
+  const editor = useEditor({
+    extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }), MathNode, VideoNode, MediaImage.configure({ allowBase64: true }), Table.configure({ resizable: true }), TableRow, TableHeader, TableCell, TextAlign.configure({ types: ['heading', 'paragraph', 'tableCell', 'tableHeader'] }), Underline, TextStyle, FontSize, Color, ContrastHighlight.configure({ multicolor: true }), Link.configure({ openOnClick: false }), Placeholder.configure({ placeholder: '' })],
+    shouldRerenderOnTransaction: true,
+    content: note.content,
+    editorProps: {
+      attributes: { class: 'editor-content', spellcheck: 'true' },
+      handleClick(view, event) {
+        const target = event.target instanceof Element ? event.target.closest('.math-node') : null
+        if (!target) return false
+        try {
+          const position = view.posAtDOM(target, 0)
+          const node = view.state.doc.nodeAt(position)
+          if (node?.type.name === 'math') {
+            openEquation(position, node)
+            return true
+          }
+        } catch {}
+        return false
+      },
+      handleKeyDown(view, event) {
+        if (!event.altKey || (event.key !== '=' && event.key !== '+')) return false
+        event.preventDefault()
+        const position = view.state.selection.from
+        const node = view.state.schema.nodes.math.create({ latex: '', display: event.shiftKey })
+        view.dispatch(view.state.tr.replaceSelectionWith(node))
+        openEquation(position, node, true)
+        return true
+      }
+    },
+    onUpdate({ editor: e }) {
+      clearTimeout(saveTimer.current)
+      saveTimer.current = setTimeout(() => onSave(e.getHTML()), 700)
+      if (!equationRef.current) {
+        const selection = e.state.selection
+        const node = selection.node || selection.$from.nodeBefore
+        if (node?.type.name === 'math') openEquation(selection.node ? selection.from : selection.from - node.nodeSize, node)
+      }
+    }
+  })
+  useEffect(() => () => clearTimeout(saveTimer.current), [])
+  useEffect(() => { if (editor && editor.getHTML() !== note.content) editor.commands.setContent(note.content) }, [editor, note.id])
+  useEffect(() => {
+    if (!editor) return
+    const element = editor.view.dom
+    element.style.textAlign = note.defaultAlign || 'left'
+    element.style.direction = note.defaultDirection || 'ltr'
+  }, [editor, note.id, note.defaultAlign, note.defaultDirection])
+  useEffect(() => {
+    if (!editor) return
+    const handleOpen = event => {
+      const position = event.detail?.position
+      const node = typeof position === 'number' ? editor.state.doc.nodeAt(position) : null
+      if (node?.type.name === 'math') openEquation(position, node)
+    }
+    window.addEventListener('uninotes:open-math', handleOpen)
+    return () => window.removeEventListener('uninotes:open-math', handleOpen)
+  }, [editor])
+  useEffect(() => {
+    if (!equation) return
+    const handleEscape = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeEquation()
+      }
+    }
+    window.addEventListener('keydown', handleEscape)
+    const handleOutside = event => {
+      if (!event.target.closest?.('.equation-dock')) closeEquation()
+    }
+    window.addEventListener('pointerdown', handleOutside)
+    return () => { window.removeEventListener('keydown', handleEscape); window.removeEventListener('pointerdown', handleOutside) }
+  }, [equation])
+  useEffect(() => {
+    if (!raw && editor && rawHtml !== editor.getHTML()) editor.commands.setContent(rawHtml)
+  }, [raw, editor])
+  useEffect(() => {
+    const handler = e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (editor) onSave(editor.getHTML()) } }
+    window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler)
+  }, [editor, onSave])
+  const focusTarget = target => {
+    if (!editor || !target) return
+    try {
+      const position = editor.view.posAtDOM(target, 0)
+      if (target.matches('td,th')) editor.commands.setCellSelection({ anchorCell: position, headCell: position })
+      else if (target.matches('img,video')) editor.commands.setNodeSelection(position)
+      else editor.commands.setTextSelection(Math.max(1, position))
+    } catch {}
+  }
+  const setMediaAttribute = (type, attrs) => editor?.chain().focus().updateAttributes(type, attrs).run()
+  const setMediaAlign = align => {
+    if (!editor) return
+    if (editor.isActive('image')) setMediaAttribute('image', { align })
+    else if (editor.isActive('video')) setMediaAttribute('video', { align })
+  }
+  const getContextMenu = event => {
+    const target = event.target instanceof Element ? event.target : null
+    const selected = editor?.state.selection
+    const hasSelection = Boolean(selected && !selected.empty)
+    if (target && editor && !target.closest('.math-node')) focusTarget(target.closest('td,th,table,img,video,pre,h1,h2,h3,h4,h5,h6,a,li') || target)
+    const base = { x: Math.min(event.clientX, window.innerWidth - 250), y: Math.min(event.clientY, window.innerHeight - 360) }
+    if (target?.closest('.math-node')) {
+      const nodeElement = target.closest('.math-node')
+      return { ...base, title: 'Equation', items: [
+        { label: 'Edit equation', icon: Link2, action: () => { const position = Number(nodeElement.dataset.mathPosition); const node = editor.state.doc.nodeAt(position); if (node) openEquation(position, node) } },
+        { label: 'Delete equation', icon: Trash2, action: () => editor.chain().focus().deleteSelection().run() }
+      ] }
+    }
+    if (target?.closest('[data-graph-embed]')) return { ...base, title: 'Graph', items: [
+      { label: 'Edit graph', icon: Table2, action: () => window.alert('Graph editing is local-only; replace this embed with a new local asset.') },
+      { label: 'Delete graph', icon: Trash2, action: () => editor.chain().focus().deleteSelection().run() }
+    ] }
+    if (target?.closest('table')) return { ...base, title: 'Table', items: [
+      { label: 'Select this cell', icon: Table2, action: () => focusTarget(target.closest('td,th')) },
+      { label: 'Add row below', icon: Plus, action: () => editor.chain().focus().addRowAfter().run() },
+      { label: 'Add column right', icon: Plus, action: () => editor.chain().focus().addColumnAfter().run() },
+      { label: 'Delete selected row', icon: Minus, action: () => editor.chain().focus().deleteRow().run() },
+      { label: 'Delete selected column', icon: Minus, action: () => editor.chain().focus().deleteColumn().run() },
+      { label: 'Align left', icon: AlignLeft, action: () => editor.chain().focus().setTextAlign('left').run() },
+      { label: 'Align center', icon: AlignCenter, action: () => editor.chain().focus().setTextAlign('center').run() },
+      { label: 'Delete table', icon: Trash2, action: () => editor.chain().focus().deleteTable().run() }
+    ] }
+    if (target?.tagName === 'IMG') return { ...base, title: 'Image', items: [
+      { label: 'Replace image', icon: Upload, action: () => insertMedia('image') },
+      { label: 'Align left', icon: AlignLeft, action: () => setMediaAttribute('image', { align: 'left' }) },
+      { label: 'Align center', icon: AlignCenter, action: () => setMediaAttribute('image', { align: 'center' }) },
+      { label: 'Align right', icon: AlignRight, action: () => setMediaAttribute('image', { align: 'right' }) },
+      { label: 'Width 50%', icon: ImageIcon, action: () => setMediaAttribute('image', { width: '50%' }) },
+      { label: 'Width 100%', icon: ImageIcon, action: () => setMediaAttribute('image', { width: '100%' }) },
+      { label: 'Delete image', icon: Trash2, action: () => editor.chain().focus().deleteSelection().run() }
+    ] }
+    if (target?.tagName === 'VIDEO') return { ...base, title: 'Video', items: [
+      { label: 'Replace video', icon: Upload, action: () => insertMedia('video') },
+      { label: 'Align left', icon: AlignLeft, action: () => setMediaAttribute('video', { align: 'left' }) },
+      { label: 'Align center', icon: AlignCenter, action: () => setMediaAttribute('video', { align: 'center' }) },
+      { label: 'Align right', icon: AlignRight, action: () => setMediaAttribute('video', { align: 'right' }) },
+      { label: 'Width 50%', icon: Video, action: () => setMediaAttribute('video', { width: '50%' }) },
+      { label: 'Width 100%', icon: Video, action: () => setMediaAttribute('video', { width: '100%' }) },
+      { label: 'Delete video', icon: Trash2, action: () => editor.chain().focus().deleteSelection().run() }
+    ] }
+    if (target?.closest('a')) return { ...base, title: 'Link', items: [
+      { label: 'Edit link', icon: Link2, action: () => { const href = window.prompt('Link URL', editor.getAttributes('link').href || ''); if (href) editor.chain().focus().setLink({ href }).run() } },
+      { label: 'Open link', icon: Upload, action: () => window.open(editor.getAttributes('link').href, '_blank', 'noopener,noreferrer') },
+      { label: 'Remove link', icon: Trash2, action: () => editor.chain().focus().unsetLink().run() }
+    ] }
+    if (target?.closest('pre')) return { ...base, title: 'Code block', items: [
+      { label: 'Copy code', icon: Copy, action: () => navigator.clipboard?.writeText(target.closest('pre').innerText) },
+      { label: 'Delete code block', icon: Trash2, action: () => editor.chain().focus().toggleCodeBlock().run() }
+    ] }
+    if (target?.closest('ul,ol')) return { ...base, title: 'List', items: [
+      { label: 'Toggle bullets', icon: Minus, action: () => editor.chain().focus().toggleBulletList().run() },
+      { label: 'Toggle numbering', icon: Plus, action: () => editor.chain().focus().toggleOrderedList().run() },
+      { label: 'Clear list formatting', icon: Eraser, action: () => editor.chain().focus().liftListItem('listItem').run() }
+    ] }
+    if (/^H[1-6]$/.test(target?.tagName || '')) return { ...base, title: 'Heading', items: [
+      ...[1, 2, 3, 4, 5, 6].map(level => ({ label: `Heading ${level}`, icon: Code2, action: () => editor.chain().focus().toggleHeading({ level }).run() })),
+      { label: 'Paragraph', icon: Minus, action: () => editor.chain().focus().setParagraph().run() },
+      { label: 'Clear formatting', icon: Eraser, action: () => editor.chain().focus().clearNodes().unsetAllMarks().run() }
+    ] }
+    return { ...base, title: hasSelection ? 'Text selection' : 'Editor', items: [
+      { label: 'Bold', icon: Code2, action: () => editor.chain().focus().toggleBold().run(), disabled: !hasSelection },
+      { label: 'Italic', icon: Quote, action: () => editor.chain().focus().toggleItalic().run(), disabled: !hasSelection },
+      { label: 'Clear formatting', icon: Eraser, action: () => editor.chain().focus().clearNodes().unsetAllMarks().run(), disabled: !hasSelection },
+      { label: 'Insert image', icon: ImageIcon, action: () => insertMedia('image') },
+      { label: 'Insert video', icon: Video, action: () => insertMedia('video') },
+      { label: 'Insert graph', icon: Table2, action: () => editor.chain().focus().insertContent({ type: 'paragraph', content: [{ type: 'text', text: '[Graph placeholder — use a local image or embed]' }] }).run() }
+    ] }
+  }
+  return <main className="editor-pane">
+    <div className="editor-topbar"><div className="breadcrumbs"><span>{note.folder}</span><ChevronRight size={14} /><b>{note.title}</b></div><div className="save-status"><Check size={14} /> Saved locally</div></div>
+    <section className="file-title-section">
+      <label>File name<input value={note.title} onChange={event => onMetaChange?.({ title: event.target.value })} onBlur={() => onMetaChange?.({ title: note.title, rename: true })} /></label>
+      <label>Default alignment<select value={note.defaultAlign || 'left'} onChange={event => onMetaChange?.({ defaultAlign: event.target.value })}><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
+      <label>Text direction<select value={note.defaultDirection || 'ltr'} onChange={event => onMetaChange?.({ defaultDirection: event.target.value })}><option value="ltr">LTR</option><option value="rtl">RTL</option><option value="auto">Auto</option></select></label>
+    </section>
+    <Toolbar editor={editor} settings={settings} setSettings={setSettings} onInsertMath={insertMath} onInsertMedia={insertMedia} onMediaAlign={setMediaAlign} onRawHtml={() => { setRawHtml(editor?.getHTML() || rawHtml); setRaw(!raw) }} />
+    <div className="editor-surface" onContextMenu={event => { event.preventDefault(); setContextMenu(getContextMenu(event)) }}>
+      {raw ? <textarea className="raw-editor" value={rawHtml} onChange={e => { setRawHtml(e.target.value); onSave(e.target.value) }} /> : <><EditorContent editor={editor} />{editor && <SelectionMenu editor={editor} settings={settings} setSettings={setSettings} />}</>}
+    </div>
+    <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
+    {equation && <EquationDock equation={equation} onChange={latex => setEquation(current => current ? { ...current, latex } : current)} onApply={applyEquation} onClose={closeEquation} />}
+  </main>
+}
+
+function folderTreeFromPaths(paths) {
+  const root = { children: new Map() }
+  for (const path of paths) {
+    let node = root
+    let currentPath = ''
+    for (const name of path.split('/')) {
+      currentPath = currentPath ? `${currentPath}/${name}` : name
+      if (!node.children.has(name)) node.children.set(name, { name, path: currentPath, children: new Map() })
+      node = node.children.get(name)
+    }
+  }
+  const sort = node => {
+    node.children = new Map([...node.children.values()].sort((a, b) => a.name.localeCompare(b.name)).map(child => [child.name, child]))
+    node.children.forEach(sort)
+    return node
+  }
+  return sort(root)
+}
+
+function FolderTree({ node, notes, selectedId, folderFilter, expandedFolders, onToggleFolder, onSelectFolder, onSelectNote, onContextMenu }) {
+  return [...node.children.values()].map(folder => {
+    const expanded = expandedFolders.has(folder.path)
+    const folderNotes = notes.filter(note => note.folder === folder.path)
+    return <div className="tree-folder" key={folder.path}>
+      <div className={`tree-folder-row ${folderFilter === folder.path ? 'active' : ''}`}>
+        <button type="button" className="tree-expander" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${folder.name}`} onClick={() => onToggleFolder(folder.path)}>
+          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </button>
+        <button data-folder-name={folder.path} onContextMenu={onContextMenu} className="tree-item" onClick={() => onSelectFolder(folder.path)}>
+          <Folder size={16} /><span>{folder.name}</span><em>{folderNotes.length + [...folder.children.values()].reduce((count, child) => count + notes.filter(note => note.folder === child.path || note.folder.startsWith(`${child.path}/`)).length, 0)}</em>
+        </button>
+      </div>
+      {expanded && <div className="tree-folder-children">
+        {folderNotes.map(note => <button data-note-id={note.id} onContextMenu={onContextMenu} key={note.id} className={`tree-note ${selectedId === note.id ? 'selected' : ''}`} onClick={() => onSelectNote(note.id)}><File size={14} /><span>{note.title}</span></button>)}
+        <FolderTree node={folder} notes={notes} selectedId={selectedId} folderFilter={folderFilter} expandedFolders={expandedFolders} onToggleFolder={onToggleFolder} onSelectFolder={onSelectFolder} onSelectNote={onSelectNote} onContextMenu={onContextMenu} />
+      </div>}
+    </div>
+  })
+}
+
+function buildExportHtml(note, settings, theme) {
+  const dark = theme === 'dark'
+  const headingColors = Object.fromEntries(['h1', 'h2', 'h3', 'h4', 'h5', 'h6'].map(level => [level, settings.headingColors?.[level] || settings.headingColor || defaultSettings.headingColors[level]]))
+  const vars = [`--accent:${settings.accent}`, `--bold:${settings.boldColor}`, `--heading:${headingColors.h1}`, ...Object.entries(headingColors).map(([level, color]) => `--heading-${level}:${color}`)].join(';')
+  const align = note.defaultAlign || 'left'
+  const direction = note.defaultDirection || 'ltr'
+  const doc = new DOMParser().parseFromString(normalizeHighlights(note.content), 'text/html')
+  doc.querySelectorAll('[data-math-inline],[data-math-block]').forEach(node => {
+    node.textContent = node.getAttribute('data-math-inline') ?? node.getAttribute('data-math-block') ?? ''
+  })
+  const extra = `html{background:${dark ? '#0e1016' : '#fff'}}body{overflow:auto;background:${dark ? '#0e1016' : '#fff'}}.workspace-body{overflow:visible;min-height:100vh}.editor-pane{margin:0 auto;width:100%;max-width:none}.editor-content strong,.theme-light .editor-content strong{color:var(--bold)}[data-math-inline]{display:inline-block;direction:ltr;font-family:'Cambria Math',Georgia,serif;font-style:italic}[data-math-block]{display:block;text-align:center;margin:1.5rem 0;direction:ltr;font-family:'Cambria Math',Georgia,serif;font-style:italic}html,body,*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@page{margin:0}@media print{html,body{margin:0;height:auto;overflow:visible}.workspace-body{min-height:0;height:auto}.editor-pane{width:100%;margin:0}}`
+  const css = `${appCss}\n${extra}`
+  return `<!doctype html><html lang="en" class="${dark ? 'dark' : ''}"><head><meta charset="utf-8"><title>${escapeHtml(note.title)}</title><style>${css}</style></head><body class="${dark ? 'theme-dark' : 'theme-light'} density-${settings.density || 'comfortable'}" data-default-align="${align}" dir="${direction}" style="${vars}"><div class="workspace-body"><div class="editor-pane"><div class="editor-content" style="text-align:${align};direction:${direction}">${doc.body.innerHTML}</div></div></div></body></html>`
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]))
+}
+
+function ExportDialog({ note, settings, onClose }) {
+  const [format, setFormat] = useState('pdf')
+  const [theme, setTheme] = useState('light')
+  const [status, setStatus] = useState('')
+  const [openAfter, setOpenAfter] = useState(true)
+  const [savedPath, setSavedPath] = useState('')
+  const frameRef = useRef(null)
+  const effectiveTheme = format === 'pdf' ? 'light' : theme
+  const html = useMemo(() => buildExportHtml(note, settings, effectiveTheme), [note, settings, effectiveTheme])
+  useEffect(() => {
+    const onKey = event => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  const fileName = `${note.title || 'note'}`.replace(/[\\/:*?"<>|]/g, '_')
+  const openOutput = async path => {
+    try {
+      if (path) {
+        const { openPath } = await import('@tauri-apps/plugin-opener')
+        await openPath(path)
+      } else {
+        const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+        window.open(url, '_blank')
+        setTimeout(() => URL.revokeObjectURL(url), 60000)
+      }
+    } catch (error) { setStatus(`Could not open the file: ${error?.message || error}`) }
+  }
+  const saveHtml = async () => {
+    try {
+      if (window.__TAURI_INTERNALS__) {
+        const { save, writeTextFile } = await nativeApis()
+        const path = await save({ defaultPath: `${fileName}.html`, filters: [{ name: 'HTML', extensions: ['html'] }] })
+        if (!path) return
+        await writeTextFile(path, html)
+        setSavedPath(path)
+        setStatus('Saved.')
+        if (openAfter) await openOutput(path)
+      } else {
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+        a.download = `${fileName}.html`
+        a.click()
+        URL.revokeObjectURL(a.href)
+        setStatus('Downloaded.')
+        if (openAfter) await openOutput('')
+      }
+    } catch (error) { setStatus(`Export failed: ${error?.message || error}`) }
+  }
+  const savePdf = () => {
+    const frame = frameRef.current?.contentWindow
+    if (!frame) return
+    const doc = frame.document
+    // One continuous page sized to the content, with zero margins so the browser omits headers/footers.
+    const pane = doc.querySelector('.editor-pane')
+    const width = 980
+    doc.body.style.width = `${width}px`
+    const height = Math.ceil(pane.getBoundingClientRect().height) + 2
+    doc.getElementById('pdf-page-size')?.remove()
+    const style = doc.createElement('style')
+    style.id = 'pdf-page-size'
+    style.textContent = `@page{size:${width}px ${height}px;margin:0}@media print{html,body{width:${width}px;height:${height}px;overflow:hidden;background:#fff!important}.workspace-body{min-height:0!important;height:auto!important}}`
+    doc.head.appendChild(style)
+    // Chromium takes page size/margins from the top-level document, so mirror the rule there for the print.
+    const parentStyle = document.createElement('style')
+    parentStyle.textContent = `@page{size:${width}px ${height}px;margin:0}`
+    document.head.appendChild(parentStyle)
+    frame.addEventListener('afterprint', () => { parentStyle.remove(); doc.body.style.width = '' }, { once: true })
+    frame.focus()
+    frame.print()
+    setStatus('In the print dialog choose "Save as PDF" and turn off "Headers and footers" if shown.')
+  }
+  return <div className="export-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+    <div className="export-dialog" role="dialog" aria-modal="true" aria-label="Export note">
+      <header><b>Export “{note.title}”</b><IconButton label="Close" onClick={onClose}><X size={16} /></IconButton></header>
+      <div className="export-options">
+        <div className="export-segment" role="group" aria-label="Format">
+          <button className={format === 'pdf' ? 'active' : ''} onClick={() => setFormat('pdf')}>PDF</button>
+          <button className={format === 'html' ? 'active' : ''} onClick={() => setFormat('html')}>HTML</button>
+        </div>
+        {format === 'html' && <div className="export-segment" role="group" aria-label="HTML theme">
+          <button className={theme === 'light' ? 'active' : ''} onClick={() => setTheme('light')}><Sun size={13} />Light</button>
+          <button className={theme === 'dark' ? 'active' : ''} onClick={() => setTheme('dark')}><Moon size={13} />Dark</button>
+        </div>}
+      </div>
+      <iframe ref={frameRef} className="export-preview" title="Export preview" srcDoc={html} sandbox="allow-same-origin allow-modals" />
+      <footer>
+        <span className="export-status">{status}</span>
+        {format === 'html' && <label className="export-open-after"><input type="checkbox" checked={openAfter} onChange={event => setOpenAfter(event.target.checked)} />Open file after export</label>}
+        {format === 'html' && savedPath && <button className="empty-action" onClick={() => openOutput(savedPath)}><FolderOpen size={14} />Open file</button>}
+        <button className="empty-action" onClick={onClose}>Cancel</button>
+        {format === 'pdf'
+          ? <button className="empty-action" onClick={savePdf}><Printer size={14} />Save as PDF</button>
+          : <button className="empty-action" onClick={saveHtml}><Download size={14} />Save HTML</button>}
+      </footer>
+    </div>
+  </div>
+}
+
+function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, onSelect, onNewNote, onNewFolder, onOpenVault, onNewVault, folderFilter, setFolderFilter, collapsed, onToggle, onRenameFile, onRenameFolder, onDeleteFile, onDeleteFolder, onDeleteVault, onReveal }) {
+  const [contextMenu, setContextMenu] = useState(null)
+  const [expandedFolders, setExpandedFolders] = useState(() => new Set())
+  const folderTree = useMemo(() => folderTreeFromPaths(folders), [folders])
+  useEffect(() => {
+    setExpandedFolders(new Set())
+  }, [resetExpansionKey])
+  const toggleFolder = path => setExpandedFolders(current => {
+    const next = new Set(current)
+    if (next.has(path)) next.delete(path)
+    else next.add(path)
+    return next
+  })
+  const createFolder = target => {
+    if (target) setExpandedFolders(current => {
+      const next = new Set(current)
+      const parts = target.split('/')
+      parts.forEach((_, index) => next.add(parts.slice(0, index + 1).join('/')))
+      return next
+    })
+    onNewFolder(target)
+  }
+  const openMenu = event => {
+    event.preventDefault()
+    const target = event.target instanceof Element ? event.target.closest('[data-note-id],[data-folder-name]') : null
+    const noteId = target?.dataset.noteId
+    const folderName = target?.dataset.folderName
+    if (noteId) {
+      setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 230), y: Math.min(event.clientY, window.innerHeight - 170), title: 'Note', items: [
+        { label: 'Rename note', icon: File, action: () => onRenameFile(noteId) },
+        { label: 'Delete note', icon: Trash2, action: () => onDeleteFile(noteId) },
+        { label: 'Reveal in file explorer', icon: FolderOpen, action: () => onReveal({ type: 'note', id: noteId }) }
+      ] })
+      return
+    }
+    if (folderName) {
+      setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 230), y: Math.min(event.clientY, window.innerHeight - 170), title: 'Folder', items: [
+        { label: 'Create note', icon: FilePlus2, action: () => onNewNote(folderName) },
+        { label: 'Create sub-folder', icon: FolderPlus, action: () => createFolder(folderName) },
+        { label: 'Rename folder', icon: Folder, action: () => onRenameFolder(folderName) },
+        { label: 'Delete folder', icon: Trash2, action: () => onDeleteFolder(folderName) },
+        { label: 'Reveal in file explorer', icon: FolderOpen, action: () => onReveal({ type: 'folder', id: folderName }) }
+      ] })
+      return
+    }
+    const items = [
+      { label: 'Open vault', icon: Folder, action: onOpenVault },
+      { label: 'New note', icon: FilePlus2, action: onNewNote },
+      { label: 'New folder', icon: FolderPlus, action: () => createFolder(folderName || '') },
+    ]
+    if (vault && !noteId && !folderName) items.splice(3, 0, { label: 'Close vault', icon: X, action: onDeleteVault }, { label: 'Reveal vault in file explorer', icon: FolderOpen, action: () => onReveal({ type: 'vault' }) })
+    setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 230), y: Math.min(event.clientY, window.innerHeight - 170), title: 'Explorer', items })
+  }
+  if (collapsed) return <><aside className="sidebar collapsed" onContextMenu={openMenu}><button className="expand-button" onClick={onToggle} aria-label="Expand sidebar"><PanelLeftOpen size={18} /></button><div className="collapsed-brand"><img src={zumnariesLogo} alt="Zuminaries logo" /></div></aside><ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} /></>
+  return <><aside className="sidebar" onContextMenu={openMenu}>
+    <div className="brand"><div className="brand-mark"><img src={zumnariesLogo} alt="Zuminaries logo" /></div><div><strong>Mr.Summaries Notes</strong></div><button className="ghost-icon" onClick={onToggle}><PanelLeftClose size={17} /></button></div>
+    <div className="vault-header"><div><small>VAULT</small><b>{vault?.name || 'No vault opened'}</b></div><IconButton label="Vault menu" onClick={openMenu}><MoreHorizontal size={17} /></IconButton></div>
+    {!vault ? <div className="no-vault-actions"><p>No vault is open.</p><button onClick={onOpenVault}><Folder size={15} />Open vault</button><button onClick={onNewVault}><Plus size={15} />Create vault</button></div> : <><div className="sidebar-actions"><button onClick={onNewNote}><FilePlus2 size={15} />New note</button><button onClick={() => createFolder(folderFilter || '')}><FolderPlus size={15} />Folder</button></div>
+    <label className="search"><Search size={16} /><input placeholder="Search notes..." /><kbd>⌘ K</kbd></label>
+    <div className="tree">
+      {notes.filter(note => !note.folder).map(note => <button data-note-id={note.id} onContextMenu={openMenu} key={note.id} className={`tree-note tree-root-note ${selectedId === note.id ? 'selected' : ''}`} onClick={() => onSelect(note.id)}><File size={14} /><span>{note.title}</span></button>)}
+      <FolderTree node={folderTree} notes={notes} selectedId={selectedId} folderFilter={folderFilter} expandedFolders={expandedFolders} onToggleFolder={toggleFolder} onSelectFolder={setFolderFilter} onSelectNote={onSelect} onContextMenu={openMenu} />
+    </div></>}
+    <div className="sidebar-bottom"><div className="offline-pill"><span />Offline mode</div></div>
+  </aside><ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} /></>
+}
+
+function SettingsPanel({ settings, setSettings, onClose }) {
+  useEffect(() => {
+    const close = event => event.key === 'Escape' && onClose()
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [onClose])
+  return <div className="settings-overlay" onPointerDown={event => event.target === event.currentTarget && onClose()}><section className="settings-panel" onPointerDown={event => event.stopPropagation()}><header><b>Workspace settings</b><button onClick={onClose}><X size={18} /></button></header>
+    <ColorPicker label="Accent color" value={settings.accent} onChange={accent => setSettings({ ...settings, accent })} />
+    {['h1', 'h2', 'h3', 'h4', 'h5', 'h6'].map(level => <ColorPicker key={level} label={`Heading ${level.slice(1)}`} value={settings.headingColors?.[level] || settings.headingColor} onChange={color => setSettings({ ...settings, headingColors: { ...(settings.headingColors || {}), [level]: color }, headingColor: level === 'h1' ? color : settings.headingColor })} />)}
+    <ColorPicker label="Bold / text color" value={settings.boldColor} onChange={boldColor => setSettings({ ...settings, boldColor })} />
+    <label>Interface density<select value={settings.density} onChange={e => setSettings({ ...settings, density: e.target.value })}><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
+    <label>Default text alignment<select value={settings.defaultAlign || 'left'} onChange={e => setSettings({ ...settings, defaultAlign: e.target.value })}><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
+    <label>Default text direction<select value={settings.defaultDirection || 'ltr'} onChange={e => setSettings({ ...settings, defaultDirection: e.target.value })}><option value="auto">Auto</option><option value="ltr">LTR</option><option value="rtl">RTL</option></select></label>
+  </section></div>
+}
+
+function FirstUsePanel({ settings, setSettings, onOpenVault, onCreateVault }) {
+  return <div className="first-use-overlay"><section className="first-use-panel" role="dialog" aria-modal="true" aria-labelledby="first-use-title">
+    <h1 id="first-use-title">Choose an accent</h1>
+    <p>Select a color for controls and focus states.</p>
+    <div className="first-use-swatches">{colorPresets.map(color => <button key={color} className="first-use-swatch" style={{ backgroundColor: color }} aria-label={`Use ${color} accent`} onClick={() => setSettings({ ...settings, accent: color, accentChosen: true })} />)}</div>
+    <button className="first-use-custom" onClick={() => setSettings({ ...settings, accentChosen: true })}>Use default</button>
+    <div className="first-use-vault-actions"><button onClick={onOpenVault}>Open vault</button><button onClick={onCreateVault}>Create vault</button></div>
+  </section></div>
+}
+
+function TitleBar() {
+  const [maximized, setMaximized] = useState(false)
+  const winRef = useRef(null)
+  useEffect(() => {
+    let unlisten
+    import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
+      const win = getCurrentWindow()
+      winRef.current = win
+      const sync = () => win.isMaximized().then(setMaximized)
+      sync()
+      win.onResized(sync).then(fn => { unlisten = fn })
+    })
+    return () => unlisten?.()
+  }, [])
+  const act = name => () => winRef.current?.[name]()
+  return <div className="titlebar" data-tauri-drag-region>
+    <div className="titlebar-brand" data-tauri-drag-region><img src={zumnariesLogo} alt="" draggable="false" /><span data-tauri-drag-region>Mr.Summaries Notes</span></div>
+    <div className="titlebar-controls">
+      <button aria-label="Minimize" onClick={act('minimize')}><svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 5h8" stroke="currentColor" strokeWidth="1" /></svg></button>
+      <button aria-label={maximized ? 'Restore' : 'Maximize'} onClick={act('toggleMaximize')}>{maximized
+        ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor"><rect x="1.5" y="3" width="5.5" height="5.5" rx="1" /><path d="M3.5 3V2a1 1 0 0 1 1-1H8a1 1 0 0 1 1 1v3.5a1 1 0 0 1-1 1H7" /></svg>
+        : <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor"><rect x="1" y="1" width="8" height="8" rx="1.5" /></svg>}</button>
+      <button className="close" aria-label="Close" onClick={act('close')}><svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" strokeWidth="1" /></svg></button>
+    </div>
+  </div>
+}
+
+export default function App() {
+  const [vault, setVault] = useLocalState('uninotes-vault', null)
+  const [notes, setNotes] = useState([])
+  const [folders, setFolders] = useState([])
+  const [vaultLoadVersion, setVaultLoadVersion] = useState(0)
+  const [settings, setSettings] = useLocalState('uninotes-settings', defaultSettings)
+  const [selectedId, setSelectedId] = useState('')
+  const [folderFilter, setFolderFilter] = useState(null)
+  const [showSettings, setShowSettings] = useState(false)
+  const [searchPanel, setSearchPanel] = useState(null)
+  const [collapsed, setCollapsed] = useState(false)
+  const [vaultBusy, setVaultBusy] = useState(true)
+  const [vaultError, setVaultError] = useState('')
+  const folderHandles = useRef(new Map())
+  const vaultHandleRef = useRef(null)
+  const selected = vault ? notes.find(n => n.id === selectedId) || notes[0] : null
+  const refreshVault = async handle => {
+    vaultHandleRef.current = handle
+    folderHandles.current = new Map()
+    const scanned = await scanVault(handle, (path, entry) => folderHandles.current.set(path, entry))
+    setVaultLoadVersion(version => version + 1)
+    setNotes(scanned.notes)
+    setFolders(scanned.folders)
+    setSelectedId(scanned.notes[0]?.id || '')
+    setFolderFilter(null)
+    setVault({ id: handle.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), name: handle.name })
+  }
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      localStorage.removeItem('uninotes-notes')
+      localStorage.removeItem('uninotes-folders')
+      if (!supportsFileSystemAccess()) {
+        if (active) { setVaultBusy(false); setVaultError('Local vault folders require a Chromium-based browser with File System Access support.') }
+        return
+      }
+      try {
+        const handle = await loadVaultHandle()
+        if (handle && (isTauriRuntime() || await ensureVaultPermission(handle))) {
+          await refreshVault(handle)
+        } else if (handle) {
+          setVault(null)
+          await clearVaultHandle()
+        }
+      } catch (error) {
+        if (active) setVaultError(error.message || 'Unable to restore the local vault.')
+      } finally {
+        if (active) setVaultBusy(false)
+      }
+    })()
+    return () => { active = false }
+  }, [])
+  const updateNote = html => {
+    if (!selected) return
+    const next = { ...selected, content: html, updated: 'Saving' }
+    setNotes(all => all.map(n => n.id === selected.id ? next : n))
+    writeNoteFile(next).then(saved => setNotes(all => all.map(n => n.id === saved.id ? { ...saved, updated: 'Saved' } : n))).catch(error => setVaultError(`Could not save “${selected.title}”: ${error.message}`))
+  }
+  const updateNoteMeta = patch => {
+    if (!selected) return
+    const { rename, ...changes } = patch
+    const operation = rename && changes.title && selected.fileName !== noteFileName(changes.title)
+      ? renameNoteFile(selected, changes.title)
+      : Promise.resolve({ ...selected, ...changes })
+    operation.then(next => {
+      const saving = { ...next, ...changes, updated: 'Saving' }
+      setNotes(all => all.map(n => n.id === selected.id ? saving : n))
+      if (saving.id !== selected.id) setSelectedId(saving.id)
+      return writeNoteFile(saving)
+    }).then(saved => setNotes(all => all.map(n => n.id === saved.id || n.id === selected.id ? { ...saved, updated: 'Saved' } : n))).catch(error => setVaultError(`Could not save “${selected.title}”: ${error.message}`))
+  }
+  const chooseVault = async () => {
+    if (!supportsFileSystemAccess()) {
+      setVaultError('Local vault folders require a Chromium-based browser with File System Access support.')
+      return
+    }
+    try {
+      const selected = isTauriRuntime()
+        ? await (await nativeApis()).open({ directory: true, multiple: false, recursive: true })
+        : await window.showDirectoryPicker({ mode: 'readwrite' })
+      const selectedPath = Array.isArray(selected) ? selected[0] : selected
+      if (!selectedPath) return
+      const selectedHandle = isTauriRuntime() ? nativeDirectory(selectedPath) : selected
+      if (!isTauriRuntime() && !await ensureVaultPermission(selectedHandle, true)) throw new Error('Write permission was not granted for this folder.')
+      await storeVaultHandle(selectedHandle)
+      vaultHandleRef.current = selectedHandle
+      await refreshVault(selectedHandle)
+      setSettings(current => ({ ...current, accentChosen: true }))
+      setVaultError('')
+    } catch (error) {
+      if (error?.name !== 'AbortError') setVaultError(errorMessage(error, 'Unable to open the selected folder.'))
+    }
+  }
+  const createVault = async () => {
+    if (!supportsFileSystemAccess()) {
+      setVaultError('Local vault folders require a Chromium-based browser with File System Access support.')
+      return
+    }
+    try {
+      const selected = isTauriRuntime()
+        ? await (await nativeApis()).open({ directory: true, multiple: false, recursive: true })
+        : await window.showDirectoryPicker({ mode: 'readwrite' })
+      const selectedPath = Array.isArray(selected) ? selected[0] : selected
+      if (!selectedPath) return
+      const handle = isTauriRuntime() ? nativeDirectory(selectedPath) : selected
+      if (!isTauriRuntime() && !await ensureVaultPermission(handle, true)) throw new Error('Write permission was not granted for this folder.')
+      await storeVaultHandle(handle)
+      vaultHandleRef.current = handle
+      await refreshVault(handle)
+      setSettings(current => ({ ...current, accentChosen: true }))
+      setVaultError('')
+    } catch (error) {
+      if (error?.name !== 'AbortError') setVaultError(errorMessage(error, 'Unable to select the local vault folder.'))
+    }
+  }
+  const newNote = async (targetFolder = folderFilter) => {
+    try {
+      if (!vault || !vaultHandleRef.current) return
+      const folder = targetFolder || ''
+      const parentHandle = folder ? folderHandles.current.get(folder) : vaultHandleRef.current
+      if (!parentHandle) return setVaultError('The selected folder is no longer available.')
+      const title = 'Untitled note'
+      let fileName = noteFileName(title)
+      let suffix = 2
+      while (true) {
+        try { await parentHandle.getFileHandle(fileName); fileName = `${noteFileName(title).replace(/\.html$/, '')} ${suffix++}.html` } catch { break }
+      }
+      const note = { id: `${folder}/${fileName}`, title, fileName, folder, parentHandle, content: '<p></p>', defaultAlign: settings.defaultAlign || 'left', defaultDirection: settings.defaultDirection || 'ltr', updated: 'Saving' }
+      const saved = await writeNoteFile(note)
+      setNotes(all => [...all, { ...saved, updated: 'Saved' }])
+      setSelectedId(saved.id)
+    } catch (error) {
+      setVaultError(`Could not create the note: ${error.message}`)
+    }
+  }
+  const renameFile = async id => {
+    const file = notes.find(note => note.id === id)
+    if (!file) return
+    const title = window.prompt('Note name', file.title)
+    if (!title?.trim() || title.trim() === file.title) return
+    try {
+      const renamed = await renameNoteFile(file, title.trim())
+      setNotes(all => all.map(note => note.id === id ? { ...renamed, updated: 'Saved' } : note))
+      if (selectedId === id) setSelectedId(renamed.id)
+    } catch (error) {
+      setVaultError(`Could not rename “${file.title}”: ${error.message}`)
+    }
+  }
+  const renameFolder = async folder => {
+    const currentName = folder.split('/').pop()
+    const nextName = window.prompt('Folder name', currentName)
+    if (!nextName?.trim() || nextName.trim() === currentName) return
+    try {
+      const parentPath = folder.split('/').slice(0, -1).join('/')
+      const parent = parentPath ? folderHandles.current.get(parentPath) : vaultHandleRef.current
+      const handle = folderHandles.current.get(folder)
+      if (!parent || !handle) throw new Error('The selected folder is no longer available.')
+      if (handle.kind === 'native-directory') {
+        const { join, rename } = await nativeApis()
+        await rename(handle.path, await join(parent.path, nextName.trim()))
+      } else if (typeof handle.move === 'function') {
+        await handle.move(nextName.trim())
+      } else {
+        throw new Error('Renaming folders is not supported by this browser.')
+      }
+      const nextFolder = parentPath ? `${parentPath}/${nextName.trim()}` : nextName.trim()
+      const nextFilter = folderFilter === folder || folderFilter?.startsWith(`${folder}/`)
+        ? `${nextFolder}${folderFilter.slice(folder.length)}`
+        : folderFilter
+      const nextSelectedId = selectedId.startsWith(`${folder}/`)
+        ? `${nextFolder}${selectedId.slice(folder.length)}`
+        : selectedId
+      await refreshVault(vaultHandleRef.current)
+      setFolderFilter(nextFilter)
+      setSelectedId(nextSelectedId)
+    } catch (error) {
+      setVaultError(`Could not rename folder: ${error.message}`)
+    }
+  }
+  const newFolder = async (targetFolder = folderFilter) => {
+    if (!vault || !vaultHandleRef.current) return
+    const folder = window.prompt('Folder name')
+    if (!folder?.trim()) return
+    try {
+      const parent = targetFolder ? folderHandles.current.get(targetFolder) : vaultHandleRef.current
+      if (!parent) throw new Error('The selected folder is no longer available.')
+      const handle = await parent.getDirectoryHandle(folder.trim(), { create: true })
+      const path = targetFolder ? `${targetFolder}/${folder.trim()}` : folder.trim()
+      folderHandles.current.set(path, handle)
+      setFolders(all => all.includes(path) ? all : [...all, path].sort())
+      setFolderFilter(path)
+    } catch (error) { setVaultError(`Could not create folder: ${error.message}`) }
+  }
+  const deleteFile = async id => {
+    const file = notes.find(note => note.id === id)
+    if (!file || !window.confirm(`Delete “${file.title}”?`)) return
+    try {
+      await file.parentHandle.removeEntry(file.fileName)
+      const remaining = notes.filter(note => note.id !== id)
+      setNotes(remaining); setSelectedId(remaining[0]?.id || '')
+    } catch (error) { setVaultError(`Could not delete “${file.title}”: ${error.message}`) }
+  }
+  const deleteFolder = async folder => {
+    if (!window.confirm(`Delete folder “${folder}” and its notes?`)) return
+    try {
+      const parentPath = folder.split('/').slice(0, -1).join('/')
+      const parent = parentPath ? folderHandles.current.get(parentPath) : vaultHandleRef.current
+      await parent.removeEntry(folder.split('/').pop(), { recursive: true })
+      const remaining = notes.filter(note => note.folder !== folder && !note.folder.startsWith(`${folder}/`))
+      setFolders(all => all.filter(name => name !== folder && !name.startsWith(`${folder}/`)))
+      setNotes(remaining); setFolderFilter(null); setSelectedId(remaining[0]?.id || '')
+    } catch (error) { setVaultError(`Could not delete folder: ${error.message}`) }
+  }
+  const deleteVault = async () => {
+    if (!window.confirm('Close this vault and forget its local folder? Files on disk will not be deleted.')) return
+    await clearVaultHandle()
+    setNotes([]); setFolders([]); setVault(null); setSelectedId(''); setFolderFilter(null)
+  }
+  const replaceNotes = async ({ query, replacement, scope }) => {
+    const targets = scope === 'vault' ? notes : selected ? [selected] : []
+    try {
+      const changed = await Promise.all(targets.map(async note => {
+        const result = replaceHtmlText(note.content, query, replacement)
+        if (!result.count) return { note, count: 0 }
+        const saved = await writeNoteFile({ ...note, content: result.html })
+        return { note: { ...saved, content: result.html, updated: 'Saved' }, count: result.count }
+      }))
+      const changedById = new Map(changed.filter(item => item.count).map(item => [item.note.id, item.note]))
+      if (changedById.size) setNotes(all => all.map(note => changedById.get(note.id) || note))
+      setSearchPanel(current => current ? { ...current, replaced: changed.reduce((sum, item) => sum + item.count, 0) } : current)
+    } catch (error) {
+      setVaultError(`Could not replace text: ${error.message}`)
+    }
+  }
+  useEffect(() => {
+    const handleShortcut = event => {
+      if (!(event.ctrlKey || event.metaKey)) return
+      const key = event.key.toLowerCase()
+      if (!['f', 'r'].includes(key)) return
+      event.preventDefault()
+      setSearchPanel({ initialScope: event.shiftKey ? 'vault' : 'note', replaceMode: key === 'r' })
+    }
+    window.addEventListener('keydown', handleShortcut)
+    return () => window.removeEventListener('keydown', handleShortcut)
+  }, [])
+  useEffect(() => { if (!vault) vaultHandleRef.current = null }, [vault])
+  useEffect(() => {
+    if (!vault) return
+    loadVaultHandle().then(handle => { vaultHandleRef.current = handle }).catch(() => {})
+  }, [vault])
+  const revealItem = async target => {
+    let path = null
+    if (target.type === 'note') path = notes.find(note => note.id === target.id)?.fileHandle?.path
+    else if (target.type === 'folder') path = folderHandles.current.get(target.id)?.path
+    else path = vaultHandleRef.current?.path || vault?.path
+    if (!path) {
+      setVaultError('Revealing in the file explorer needs the Mr.Summaries Notes desktop app with a vault opened from disk.')
+      return
+    }
+    try {
+      const { revealItemInDir } = await import('@tauri-apps/plugin-opener')
+      await revealItemInDir(path)
+    } catch (error) {
+      setVaultError(`Could not open the location (${path}): ${error?.message || error}`)
+    }
+  }
+  const [exportOpen, setExportOpen] = useState(false)
+  useEffect(() => {
+    const headingColors = settings.headingColors || { h1: settings.headingColor, h2: settings.headingColor, h3: settings.headingColor, h4: settings.headingColor, h5: settings.headingColor, h6: settings.headingColor }
+    document.documentElement.style.setProperty('--accent', settings.accent)
+    document.documentElement.style.setProperty('--heading', headingColors.h1)
+    Object.entries(headingColors).forEach(([level, color]) => document.documentElement.style.setProperty(`--heading-${level}`, color))
+    document.documentElement.style.setProperty('--bold', settings.boldColor)
+    document.documentElement.classList.toggle('dark', settings.dark)
+  }, [settings])
+  useEffect(() => {
+    if (!Object.prototype.hasOwnProperty.call(settings, 'accentChosen')) setSettings(current => ({ ...current, accentChosen: true }))
+  }, [])
+  const noteCountLabel = useMemo(() => `${notes.length} notes`, [notes.length])
+  if (vaultBusy) return <div className="app-shell theme-dark"><div className="empty-state"><h1>Checking local vault</h1></div></div>
+  return <div className={`app-root ${isTauri() ? 'has-titlebar' : ''} ${settings.dark ? 'theme-dark' : 'theme-light'}`}>
+  {isTauri() && <TitleBar />}
+  <div className={`app-shell density-${settings.density} ${settings.dark ? 'theme-dark' : 'theme-light'}`}>
+    {exportOpen && selected && <ExportDialog note={selected} settings={settings} onClose={() => setExportOpen(false)} />}
+    <VaultSidebar vault={vault} notes={notes} folders={folders} resetExpansionKey={vaultLoadVersion} selectedId={selectedId} onSelect={setSelectedId} onNewNote={newNote} onNewFolder={newFolder} onOpenVault={chooseVault} onNewVault={createVault} folderFilter={folderFilter} setFolderFilter={setFolderFilter} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} onRenameFile={renameFile} onRenameFolder={renameFolder} onDeleteFile={deleteFile} onDeleteFolder={deleteFolder} onDeleteVault={deleteVault} onReveal={revealItem} />
+    <div className="workspace"><header className="topbar"><div className="mobile-title"><Menu size={18} /><b>{selected?.title || 'No note selected'}</b></div><div className="topbar-actions"><button className="export-button" onClick={() => selected && setExportOpen(true)} disabled={!selected}><Upload size={15} />Export</button><IconButton label={settings.dark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={() => setSettings({ ...settings, dark: !settings.dark })}>{settings.dark ? <Sun size={16} /> : <Moon size={16} />}</IconButton><IconButton label="Settings" onClick={() => setShowSettings(true)}><Settings size={16} /></IconButton><div className="avatar">U</div></div></header>{vaultError && vault && <div className="vault-error" role="alert">{vaultError}</div>}
+      <div className="workspace-body">{selected ? <NoteEditor note={selected} settings={settings} setSettings={setSettings} onSave={updateNote} onMetaChange={updateNoteMeta} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div><footer className="statusbar"><span><span className="online-dot" />Local only</span><span>{noteCountLabel}</span><span>Mr.Summaries Notes v0.2</span></footer></div>
+    {showSettings && <SettingsPanel settings={settings} setSettings={setSettings} onClose={() => setShowSettings(false)} />}
+    {searchPanel && <SearchPanel notes={notes} selectedId={selectedId} initialScope={searchPanel.initialScope} replaceMode={searchPanel.replaceMode} onClose={() => setSearchPanel(null)} onSelectNote={id => { setSelectedId(id); setSearchPanel(current => current ? { ...current, initialScope: 'note' } : current) }} onReplace={replaceNotes} />}
+    {settings.accentChosen === false && <FirstUsePanel settings={settings} setSettings={setSettings} onOpenVault={chooseVault} onCreateVault={createVault} />}
+  </div>
+      </div>
+}
