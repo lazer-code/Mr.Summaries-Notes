@@ -577,3 +577,53 @@ html{scroll-behavior:smooth}
 
 .editor-content{padding-bottom:45vh!important}
 @media print{.editor-content{padding-bottom:0!important}}
+
+.toolbar{justify-content:center!important}
+.toolbar .toolbar-spacer{display:none!important;flex:0 0 0!important}
+
+.editor-content{tab-size:4;-moz-tab-size:4;white-space:pre-wrap}
+
+/* ===== Note tabs ===== */
+.tab-bar{display:flex;align-items:stretch;gap:2px;padding:6px 10px 0;overflow-x:auto;border-bottom:1px solid var(--p-line,#26262a);background:var(--p-panel,#151517);scrollbar-width:none}
+.tab-bar::-webkit-scrollbar{display:none}
+.tab{position:relative;display:flex;align-items:center;gap:6px;max-width:200px;min-width:0;padding:7px 8px 7px 10px;border-radius:8px 8px 0 0;color:var(--p-muted,#8b8b94);font-size:12.5px;cursor:pointer;white-space:nowrap;flex:0 0 auto;transition:background .15s,color .15s}
+.tab:hover{background:var(--p-hover,#212125);color:var(--p-text,#ececef)}
+.tab.active{background:var(--p-bg,#101012);color:var(--p-text,#ececef);box-shadow:inset 0 2px 0 var(--accent)}
+.tab.pinned{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.tab.pinned.active{background:var(--p-bg,#101012)}
+.tab-title{overflow:hidden;text-overflow:ellipsis}
+.tab button{display:grid;place-items:center;width:18px;height:18px;border-radius:4px;color:inherit;opacity:0;transition:opacity .15s,background .15s}
+.tab:hover button,.tab.active button,.tab.pinned .tab-pin{opacity:.7}
+.tab button:hover{opacity:1!important;background:var(--p-line-2,#303036)}
+.tab.pinned .tab-pin{color:var(--accent);opacity:1}
+.tab.pinned .tab-pin svg{fill:currentColor}
+@media print{.tab-bar{display:none}}
+/* Re-created blocks (e.g. list type switch) must not replay the intro animation */
+.editor-content>*,.editor-content>*:nth-child(n){animation:none!important}
+
+.tab.drop-target{box-shadow:inset 2px 0 0 var(--accent)}
+
+header.topbar{display:none!important}
+.editor-topbar{justify-content:center!important}
+.editor-topbar .breadcrumbs{justify-content:center;margin-inline:auto}
+
+.editor-pane .toolbar{position:sticky;top:8px;z-index:6;background:var(--p-panel,#151517)!important}
+@media print{.editor-pane .toolbar{position:static}}
+
+.app-shell .workspace-body{align-items:flex-start}
+.editor-pane>.toolbar,.editor-pane .editor-surface,.editor-pane>.file-title-section{animation-fill-mode:backwards!important}
+.editor-pane .toolbar{top:0;z-index:30;box-shadow:0 1px 0 var(--p-line),0 8px 12px -8px rgba(0,0,0,.25)}
+.theme-light .editor-pane .toolbar{background:#fff!important}
+.editor-pane .editor-surface{position:relative;z-index:1}
+@media print{.editor-pane .toolbar{position:static}}
+
+.editor-pane>.toolbar,.editor-pane>.toolbar>*{animation:none!important;opacity:1!important}
+
+.editor-pane>.toolbar{width:fit-content;max-width:100%;margin-inline:auto;padding-inline:8px}
+
+.editor-pane .toolbar{top:12px;box-shadow:0 -12px 0 var(--p-bg),0 8px 12px -8px rgba(0,0,0,.25)}
+.theme-light .editor-pane .toolbar{box-shadow:0 -12px 0 #fff,0 8px 12px -8px rgba(0,0,0,.12)}
+@media print{.editor-pane .toolbar{box-shadow:none}}
+
+.tab{user-select:none;touch-action:none}
+.tab.dragging{opacity:.55;cursor:grabbing}

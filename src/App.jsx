@@ -24,7 +24,7 @@ import {
   AlignCenter, AlignLeft, AlignRight, Check, ChevronDown, ChevronRight, Code2, Eraser, File, FilePlus2, Folder, FolderPlus,
   Image as ImageIcon, Link2, Minus, Quote, Table2, Video, Copy, Palette,
   Keyboard, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings,
-  Sun, Moon, Trash2, Upload, X, Highlighter, FolderOpen, Printer, Download, ListTree, ArrowLeftRight
+  Sun, Moon, Trash2, Upload, X, Highlighter, FolderOpen, Printer, Download, ListTree, ArrowLeftRight, Pin
 } from 'lucide-react'
 
 function contrastText(color) {
@@ -839,6 +839,16 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
         return false
       },
       handleKeyDown(view, event) {
+        if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+          event.preventDefault()
+          const inList = editor?.isActive('listItem')
+          if (inList) return event.shiftKey ? editor.commands.liftListItem('listItem') : editor.commands.sinkListItem('listItem')
+          if (event.shiftKey) {
+            const { from } = view.state.selection
+            if (from > 0 && view.state.doc.textBetween(from - 1, from) === '\t') view.dispatch(view.state.tr.delete(from - 1, from))
+          } else view.dispatch(view.state.tr.insertText('\t'))
+          return true
+        }
         if (!(event.altKey || event.ctrlKey || event.metaKey) || (event.key !== '=' && event.key !== '+')) return false
         event.preventDefault()
         const position = view.state.selection.from
@@ -1043,17 +1053,24 @@ function TocPanel({ editor, direction }) {
     window.addEventListener('pointercancel', up)
   }
   const flip = () => setSide(value => { const next = value === 'left' ? 'right' : 'left'; localStorage.setItem('uninotes-toc-side', next); return next })
-  const headings = []
-  const counters = []
-  editor.state.doc.descendants((node, pos) => {
-    if (node.type.name === 'heading' && node.textContent.trim()) {
-      const level = node.attrs.level
-      while (counters.length && counters[counters.length - 1].level > level) counters.pop()
-      if (counters.length && counters[counters.length - 1].level === level) counters[counters.length - 1].count++
-      else counters.push({ level, count: 1 })
-      headings.push({ pos, level, text: node.textContent, number: counters.map(item => item.count).join('.') + '.' })
-    }
-  })
+  const doc = editor.state.doc
+  const headings = useMemo(() => {
+    const list = []
+    const counters = []
+    doc.descendants((node, pos) => {
+      if (node.type.name === 'heading') {
+        if (!node.textContent.trim()) return false
+        const level = node.attrs.level
+        while (counters.length && counters[counters.length - 1].level > level) counters.pop()
+        if (counters.length && counters[counters.length - 1].level === level) counters[counters.length - 1].count++
+        else counters.push({ level, count: 1 })
+        list.push({ pos, level, text: node.textContent, number: counters.map(item => item.count).join('.') + '.' })
+        return false
+      }
+      return node.isBlock && !['bulletList', 'orderedList', 'listItem', 'blockquote', 'doc'].includes(node.type.name) ? false : undefined
+    })
+    return list
+  }, [doc])
   const toggle = () => setOpen(value => { localStorage.setItem('uninotes-toc-open', value ? '0' : '1'); return !value })
   const jump = pos => {
     const dom = editor.view.nodeDOM(pos)
@@ -1228,6 +1245,45 @@ function ExportDialog({ note, settings, onClose: onCloseNow }) {
   </div>
 }
 
+function TabBar({ tabs, activeId, pinned, onSelect, onClose, onTogglePin, canClose, onReorder, onContextMenu }) {
+  const moved = useRef(false)
+  const [overId, setOverId] = useState(null)
+  const [dragging, setDragging] = useState(null)
+  const startDrag = (event, id) => {
+    if (event.button !== 0 || event.target.closest('button')) return
+    const startX = event.clientX
+    let active = false
+    let over = null
+    const move = e => {
+      if (!active && Math.abs(e.clientX - startX) < 6) return
+      if (!active) { active = true; setDragging(id) }
+      const target = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-tab-id]')?.dataset.tabId
+      over = target && target !== id ? target : null
+      setOverId(over)
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      if (active) { moved.current = true; setTimeout(() => { moved.current = false }, 0); if (over) onReorder(id, over) }
+      setDragging(null)
+      setOverId(null)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+  }
+  return <div className="tab-bar" role="tablist">
+    {tabs.map(note => {
+      const isPinned = pinned.includes(note.id)
+      return <div key={note.id} role="tab" aria-selected={note.id === activeId} className={`tab ${dragging === note.id ? 'dragging' : ''} ${note.id === activeId ? 'active' : ''} ${isPinned ? 'pinned' : ''} ${overId === note.id ? 'drop-target' : ''}`} title={note.title} data-tab-id={note.id} onPointerDown={event => startDrag(event, note.id)} onContextMenu={event => onContextMenu(event, note)} onClick={() => { if (moved.current) { moved.current = false; return } onSelect(note.id) }} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(note.id) } }}>
+        <button type="button" className="tab-pin" aria-label={isPinned ? 'Unpin tab' : 'Pin tab'} title={isPinned ? 'Unpin' : 'Pin'} onClick={event => { event.stopPropagation(); onTogglePin(note.id) }}><Pin size={12} /></button>
+        <span className="tab-title">{note.title || 'Untitled'}</span>
+        {canClose && <button type="button" className="tab-close" aria-label="Close tab" onClick={event => { event.stopPropagation(); onClose(note.id) }}><X size={12} /></button>}
+      </div>
+    })}
+  </div>
+}
 function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, onSelect, onNewNote, onNewFolder, onOpenVault, onNewVault, folderFilter, setFolderFilter, collapsed, onToggle, onRenameFile, onRenameFolder, onDeleteFile, onDeleteFolder, onDeleteVault, onReveal, onExport, settings, setSettings, onOpenSettings }) {
   const [contextMenu, setContextMenu] = useState(null)
   const [expandedFolders, setExpandedFolders] = useState(() => new Set())
@@ -1292,7 +1348,7 @@ function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, on
       {notes.filter(note => !note.folder).map(note => <button data-note-id={note.id} onContextMenu={openMenu} key={note.id} className={`tree-note tree-root-note ${selectedId === note.id ? 'selected' : ''}`} onClick={() => onSelect(note.id)}><File size={14} /><span>{note.title}</span></button>)}
       <FolderTree node={folderTree} notes={notes} selectedId={selectedId} folderFilter={folderFilter} expandedFolders={expandedFolders} onToggleFolder={toggleFolder} onSelectFolder={setFolderFilter} onSelectNote={onSelect} onContextMenu={openMenu} />
     </div></>}
-    <div className="sidebar-bottom"><div className="sidebar-tools"><IconButton label={settings.dark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={() => setSettings({ ...settings, dark: !settings.dark })}>{settings.dark ? <Sun size={16} /> : <Moon size={16} />}</IconButton><IconButton label="Settings" onClick={onOpenSettings}><Settings size={16} /></IconButton></div></div>
+    <div className="sidebar-bottom"><div className="sidebar-tools"><IconButton label="Settings" onClick={onOpenSettings}><Settings size={16} /></IconButton><IconButton label={settings.dark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={() => setSettings({ ...settings, dark: !settings.dark })}>{settings.dark ? <Sun size={16} /> : <Moon size={16} />}</IconButton></div></div>
   </aside><ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} /></>
 }
 
@@ -1380,6 +1436,71 @@ export default function App() {
   const folderHandles = useRef(new Map())
   const vaultHandleRef = useRef(null)
   const selected = vault ? notes.find(n => n.id === selectedId) || notes[0] : null
+  const bodyRef = useRef(null)
+  useEffect(() => { if (bodyRef.current) bodyRef.current.scrollTop = 0 }, [selected?.id])
+  const [openTabs, setOpenTabs] = useState([])
+  const [pinnedIds, setPinnedIds] = useLocalState('uninotes-pinned-notes', [])
+  useEffect(() => {
+    if (!selected) return
+    setOpenTabs(tabs => tabs.includes(selected.id) ? tabs : [...tabs, selected.id])
+  }, [selected?.id])
+  useEffect(() => {
+    if (!vault || !notes.length) return
+    const ids = new Set(notes.map(n => n.id))
+    setOpenTabs(tabs => tabs.every(id => ids.has(id)) ? tabs : tabs.filter(id => ids.has(id)))
+    setPinnedIds(pins => Array.isArray(pins) && pins.every(id => ids.has(id)) ? pins : (Array.isArray(pins) ? pins : []).filter(id => ids.has(id)))
+  }, [notes, vault])
+  const tabIds = useMemo(() => {
+    const ids = new Set(notes.map(n => n.id))
+    const pins = (Array.isArray(pinnedIds) ? pinnedIds : []).filter(id => ids.has(id))
+    return [...pins, ...openTabs.filter(id => ids.has(id) && !pins.includes(id))]
+  }, [notes, openTabs, pinnedIds])
+  const togglePin = id => setPinnedIds(pins => {
+    const list = Array.isArray(pins) ? pins : []
+    return list.includes(id) ? list.filter(p => p !== id) : [...list, id]
+  })
+  const [tabMenu, setTabMenu] = useState(null)
+  useEffect(() => {
+    const block = event => { if (!event.target.closest?.('input,textarea')) event.preventDefault() }
+    window.addEventListener('contextmenu', block)
+    return () => window.removeEventListener('contextmenu', block)
+  }, [])
+  const reorderTabs = (dragId, targetId) => {
+    if (!dragId || dragId === targetId) return
+    const pins = Array.isArray(pinnedIds) ? pinnedIds : []
+    const move = list => {
+      const next = list.filter(id => id !== dragId)
+      const at = next.indexOf(targetId)
+      if (at < 0) return list
+      next.splice(list.indexOf(dragId) < list.indexOf(targetId) ? at + 1 : at, 0, dragId)
+      return next
+    }
+    if (pins.includes(dragId) && pins.includes(targetId)) setPinnedIds(move(pins))
+    else if (!pins.includes(dragId) && !pins.includes(targetId)) setOpenTabs(tabs => move(tabs))
+  }
+  const openTabMenu = (event, note) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const pinned = (Array.isArray(pinnedIds) ? pinnedIds : []).includes(note.id)
+    setTabMenu({
+      x: Math.min(event.clientX, window.innerWidth - 240), y: Math.min(event.clientY, window.innerHeight - 260), title: note.title || 'Untitled',
+      items: [
+        { label: pinned ? 'Unpin' : 'Pin', icon: Pin, action: () => togglePin(note.id) },
+        { label: 'Rename', icon: File, action: () => renameFile(note.id) },
+        { label: 'Export', icon: Download, action: () => setExportOpen(note.id) },
+        { label: 'Reveal in file manager', icon: FolderOpen, action: () => revealItem({ type: 'note', id: note.id }) },
+        { label: 'Close', icon: X, disabled: tabIds.length <= 1, action: () => closeTab(note.id) },
+        { label: 'Close others', icon: X, disabled: tabIds.length <= 1, action: () => { setOpenTabs([note.id]); setPinnedIds(pins => (Array.isArray(pins) ? pins : []).filter(id => id === note.id)); setSelectedId(note.id) } }
+      ]
+    })
+  }
+  const closeTab = id => {
+    if (tabIds.length <= 1) return
+    const index = tabIds.indexOf(id)
+    setOpenTabs(tabs => tabs.filter(t => t !== id))
+    setPinnedIds(pins => (Array.isArray(pins) ? pins : []).filter(p => p !== id))
+    if (selected?.id === id) setSelectedId(tabIds[index + 1] || tabIds[index - 1])
+  }
   const refreshVault = async handle => {
     vaultHandleRef.current = handle
     folderHandles.current = new Map()
@@ -1649,7 +1770,8 @@ export default function App() {
     {exportOpen && notes.find(n => n.id === exportOpen) && <ExportDialog note={notes.find(n => n.id === exportOpen)} settings={settings} onClose={() => setExportOpen(null)} />}
     <VaultSidebar vault={vault} notes={notes} folders={folders} resetExpansionKey={vaultLoadVersion} selectedId={selectedId} onSelect={setSelectedId} onNewNote={newNote} onNewFolder={newFolder} onOpenVault={chooseVault} onNewVault={createVault} folderFilter={folderFilter} setFolderFilter={setFolderFilter} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} onRenameFile={renameFile} onRenameFolder={renameFolder} onDeleteFile={deleteFile} onDeleteFolder={deleteFolder} onDeleteVault={deleteVault} onReveal={revealItem} onExport={setExportOpen} settings={settings} setSettings={setSettings} onOpenSettings={() => setShowSettings(true)} />
     <div className="workspace"><header className="topbar"><div className="mobile-title"><Menu size={18} /><b>{selected?.title || 'No note selected'}</b></div><div className="topbar-actions" /></header>{vaultError && vault && <div className="vault-error" role="alert">{vaultError}</div>}
-      <div className="workspace-body">{selected ? <NoteEditor note={selected} settings={settings} setSettings={setSettings} onSave={updateNote} onMetaChange={updateNoteMeta} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div></div>
+      {vault && tabIds.length > 0 && <TabBar tabs={tabIds.map(id => notes.find(n => n.id === id))} activeId={selected?.id} pinned={Array.isArray(pinnedIds) ? pinnedIds : []} onSelect={setSelectedId} onClose={closeTab} onTogglePin={togglePin} canClose={tabIds.length > 1} onReorder={reorderTabs} onContextMenu={openTabMenu} />}<ContextMenu menu={tabMenu} onClose={() => setTabMenu(null)} />
+      <div className="workspace-body" ref={bodyRef}>{selected ? <NoteEditor key={selected.id} note={selected} settings={settings} setSettings={setSettings} onSave={updateNote} onMetaChange={updateNoteMeta} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div></div>
     {showSettings && <SettingsPanel settings={settings} setSettings={setSettings} onClose={() => setShowSettings(false)} />}
     {searchPanel && <SearchPanel notes={notes} selectedId={selectedId} initialScope={searchPanel.initialScope} replaceMode={searchPanel.replaceMode} onClose={() => setSearchPanel(null)} onSelectNote={id => { setSelectedId(id); setSearchPanel(current => current ? { ...current, initialScope: 'note' } : current) }} onReplace={replaceNotes} />}
     {settings.accentChosen === false && <FirstUsePanel settings={settings} setSettings={setSettings} onOpenVault={chooseVault} onCreateVault={createVault} />}
