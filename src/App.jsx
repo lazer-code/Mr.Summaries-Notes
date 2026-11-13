@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import appCss from './styles.css?inline'
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor } from '@tiptap/react'
-import { InputRule, Node, mergeAttributes } from '@tiptap/core'
+import { Extension, InputRule, Node, mergeAttributes } from '@tiptap/core'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -22,7 +24,7 @@ import {
   AlignCenter, AlignLeft, AlignRight, Check, ChevronDown, ChevronRight, Code2, Eraser, File, FilePlus2, Folder, FolderPlus,
   Image as ImageIcon, Link2, Minus, Quote, Table2, Video, Copy, Palette,
   Keyboard, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings,
-  Sun, Moon, Trash2, Upload, X, Highlighter, FolderOpen, Printer, Download
+  Sun, Moon, Trash2, Upload, X, Highlighter, FolderOpen, Printer, Download, ListTree, ArrowLeftRight
 } from 'lucide-react'
 
 function contrastText(color) {
@@ -36,6 +38,31 @@ function contrastText(color) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff'
 }
 
+const tocFlashKey = new PluginKey('tocFlash')
+const TocFlash = Extension.create({
+  name: 'tocFlash',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: tocFlashKey,
+      state: {
+        init: () => null,
+        apply(tr, value) {
+          const meta = tr.getMeta(tocFlashKey)
+          if (meta !== undefined) return meta
+          return value && tr.docChanged ? { pos: tr.mapping.map(value.pos), id: value.id } : value
+        }
+      },
+      props: {
+        decorations(state) {
+          const flash = tocFlashKey.getState(state)
+          const node = flash && state.doc.nodeAt(flash.pos)
+          if (!node || node.type.name !== 'heading') return null
+          return DecorationSet.create(state.doc, [Decoration.node(flash.pos, flash.pos + node.nodeSize, { class: 'toc-flash', 'data-flash': String(flash.id) })])
+        }
+      }
+    })]
+  }
+})
 const ContrastHighlight = Highlight.extend({
   addAttributes() {
     return {
@@ -431,7 +458,7 @@ function MathNodeView({ node, getPos }) {
     const position = typeof getPos === 'function' ? getPos() : null
     if (typeof position === 'number') window.dispatchEvent(new CustomEvent('uninotes:open-math', { detail: { position } }))
   }
-  return <NodeViewWrapper className={`math-node ${node.attrs.display ? 'math-block' : 'math-inline'}`} data-math-position={typeof getPos === 'function' ? getPos() : ''} onPointerDownCapture={openEditor} onClickCapture={openEditor}>
+  return <NodeViewWrapper className={`math-node ${node.attrs.display ? 'math-block' : 'math-inline'}${node.attrs.latex ? '' : ' math-empty'}`} data-math-position={typeof getPos === 'function' ? getPos() : ''} onPointerDownCapture={openEditor} onClickCapture={openEditor}>
     <math-field ref={fieldRef} read-only="true" virtual-keyboard-mode="manual" smart-mode="true" />
   </NodeViewWrapper>
 }
@@ -581,7 +608,9 @@ function SelectionMenu({ editor, settings, setSettings }) {
       setVisible(true)
     }
     editor.on('selectionUpdate', update)
-    return () => editor.off('selectionUpdate', update)
+    window.addEventListener('scroll', update, true)
+    window.addEventListener('resize', update)
+    return () => { editor.off('selectionUpdate', update); window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update) }
   }, [editor])
   if (!visible) return null
   return <div className="selection-menu" style={{ top: position.top, left: position.left }}>
@@ -597,7 +626,27 @@ function lastTextColor(settings) {
   return settings.textColor || (settings.dark === false ? '#202936' : '#d8dce6')
 }
 
-function ContextMenu({ menu, onClose }) {
+function useAnimatedClose(onCloseNow, delay = 190) {
+  const [closing, setClosing] = useState(false)
+  const timer = useRef(null)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const close = useCallback(() => {
+    if (timer.current) return
+    setClosing(true)
+    timer.current = setTimeout(onCloseNow, delay)
+  }, [onCloseNow, delay])
+  return [closing, close]
+}
+
+function ContextMenu({ menu: menuProp, onClose }) {
+  const [shown, setShown] = useState(menuProp)
+  const closing = !menuProp && !!shown
+  useEffect(() => {
+    if (menuProp) { setShown(menuProp); return }
+    const timer = setTimeout(() => setShown(null), 150)
+    return () => clearTimeout(timer)
+  }, [menuProp])
+  const menu = shown
   const firstItem = useRef(null)
   useEffect(() => {
     const dismiss = event => {
@@ -609,7 +658,7 @@ function ContextMenu({ menu, onClose }) {
   }, [onClose])
   useEffect(() => { firstItem.current?.focus() }, [menu])
   if (!menu) return null
-  return <div className="context-menu" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
+  return <div className={`context-menu${closing ? ' closing' : ''}`} style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
     <div className="context-menu-title">{menu.title}</div>
     {menu.items.map((item, index) => <button ref={index === 0 ? firstItem : null} key={item.label} disabled={item.disabled} onClick={() => { item.action(); onClose() }}><item.icon size={15} /><span>{item.label}</span><kbd>{item.shortcut || ''}</kbd></button>)}
   </div>
@@ -642,7 +691,8 @@ function replaceHtmlText(html, query, replacement) {
   return { html: doc.body?.innerHTML || html, count }
 }
 
-function SearchPanel({ notes, selectedId, initialScope, replaceMode, onClose, onSelectNote, onReplace }) {
+function SearchPanel({ notes, selectedId, initialScope, replaceMode, onClose: onCloseNow, onSelectNote, onReplace }) {
+  const [closing, onClose] = useAnimatedClose(onCloseNow)
   const [query, setQuery] = useState('')
   const [replacement, setReplacement] = useState('')
   const scope = initialScope === 'vault' ? 'vault' : 'note'
@@ -655,7 +705,7 @@ function SearchPanel({ notes, selectedId, initialScope, replaceMode, onClose, on
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
   }, [onClose])
-  return <div className="search-overlay" onPointerDown={event => event.target === event.currentTarget && onClose()}>
+  return <div className={`search-overlay${closing ? ' closing' : ''}`} onPointerDown={event => event.target === event.currentTarget && onClose()}>
     <section className="search-panel" role="dialog" aria-modal="true" aria-labelledby="search-title" onPointerDown={event => event.stopPropagation()}>
       <header><div><b id="search-title">{replaceMode ? 'Replace text' : 'Find text'}</b><small>{scope === 'vault' ? 'Across all notes in this vault' : 'Within the current note'}</small></div><button onClick={onClose} aria-label="Close search"><X size={18} /></button></header>
       <label>Search<input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Enter text to find" /></label>
@@ -693,8 +743,8 @@ function Toolbar({ editor, settings, setSettings, onRawHtml, onInsertMath, onIns
     <span className="toolbar-separator" />
     <IconButton label="Bullet list" active={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>•☷</IconButton>
     <IconButton label="Numbered list" active={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>1.</IconButton>
-    <IconButton label="Inline equation (Alt+=)" onClick={() => onInsertMath(false)}>∑</IconButton>
-    <IconButton label="Block equation (Alt+Shift+=)" onClick={() => onInsertMath(true)}>∫</IconButton>
+    <IconButton label="Inline equation (Ctrl+=)" onClick={() => onInsertMath(false)}>∑</IconButton>
+    <IconButton label="Block equation (Ctrl+Shift+=)" onClick={() => onInsertMath(true)}>∫</IconButton>
     <IconButton label="Code block" active={editor.isActive('codeBlock')} onClick={() => editor.chain().focus().toggleCodeBlock().run()}><Code2 size={15} /></IconButton>
     <IconButton label="Block quote" active={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}><Quote size={15} /></IconButton>
     <IconButton label="Insert table" onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}><Table2 size={15} /></IconButton>
@@ -723,15 +773,20 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
     display: node.attrs.display,
     isNew
   })
+  const removeIfEmpty = current => {
+    if (!current || !editor || current.latex.trim()) return false
+    const node = editor.state.doc.nodeAt(current.position)
+    if (node?.type.name !== 'math') return false
+    editor.view.dispatch(editor.state.tr.delete(current.position, current.position + node.nodeSize))
+    return true
+  }
   const closeEquation = () => {
-    if (equation?.isNew && editor) {
-      const node = editor.state.doc.nodeAt(equation.position)
-      if (node?.type.name === 'math') editor.commands.deleteRange({ from: equation.position, to: equation.position + node.nodeSize })
-    }
+    removeIfEmpty(equation)
     setEquation(null)
   }
   const applyEquation = () => {
     if (!equation || !editor) return
+    if (removeIfEmpty(equation)) { setEquation(null); return }
     editor.commands.command(({ tr }) => {
       const node = tr.doc.nodeAt(equation.position)
       if (!node || node.type.name !== 'math') return false
@@ -765,7 +820,7 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
     input.click()
   }
   const editor = useEditor({
-    extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }), MathNode, VideoNode, MediaImage.configure({ allowBase64: true }), Table.configure({ resizable: true }), TableRow, TableHeader, TableCell, TextAlign.configure({ types: ['heading', 'paragraph', 'tableCell', 'tableHeader'] }), Underline, TextStyle, FontSize, Color, ContrastHighlight.configure({ multicolor: true }), Link.configure({ openOnClick: false }), Placeholder.configure({ placeholder: '' })],
+    extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }), TocFlash, MathNode, VideoNode, MediaImage.configure({ allowBase64: true }), Table.configure({ resizable: true }), TableRow, TableHeader, TableCell, TextAlign.configure({ types: ['heading', 'paragraph', 'tableCell', 'tableHeader'] }), Underline, TextStyle, FontSize, Color, ContrastHighlight.configure({ multicolor: true }), Link.configure({ openOnClick: false }), Placeholder.configure({ placeholder: '' })],
     shouldRerenderOnTransaction: true,
     content: note.content,
     editorProps: {
@@ -784,7 +839,7 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
         return false
       },
       handleKeyDown(view, event) {
-        if (!event.altKey || (event.key !== '=' && event.key !== '+')) return false
+        if (!(event.altKey || event.ctrlKey || event.metaKey) || (event.key !== '=' && event.key !== '+')) return false
         event.preventDefault()
         const position = view.state.selection.from
         const node = view.state.schema.nodes.math.create({ latex: '', display: event.shiftKey })
@@ -932,19 +987,87 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
     ] }
   }
   return <main className="editor-pane">
-    <div className="editor-topbar"><div className="breadcrumbs"><span>{note.folder}</span><ChevronRight size={14} /><b>{note.title}</b></div><div className="save-status"><Check size={14} /> Saved locally</div></div>
+    <div className="editor-topbar"><div className="breadcrumbs"><span>{note.folder}</span><ChevronRight size={14} /><b>{note.title}</b></div></div>
     <section className="file-title-section">
-      <label>File name<input value={note.title} onChange={event => onMetaChange?.({ title: event.target.value })} onBlur={() => onMetaChange?.({ title: note.title, rename: true })} /></label>
-      <label>Default alignment<select value={note.defaultAlign || 'left'} onChange={event => onMetaChange?.({ defaultAlign: event.target.value })}><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
-      <label>Text direction<select value={note.defaultDirection || 'ltr'} onChange={event => onMetaChange?.({ defaultDirection: event.target.value })}><option value="ltr">LTR</option><option value="rtl">RTL</option><option value="auto">Auto</option></select></label>
+      <label className="file-name-field">File name<input value={note.title} onChange={event => onMetaChange?.({ title: event.target.value })} onBlur={() => onMetaChange?.({ title: note.title, rename: true })} /></label>
+      <MetaSwitch label="Alignment" options={[['left', 'Left'], ['right', 'Right']]} value={note.defaultAlign === 'right' ? 'right' : 'left'} onChange={v => onMetaChange?.({ defaultAlign: v })} />
+      <MetaSwitch label="Direction" options={[['ltr', 'LTR'], ['rtl', 'RTL']]} value={note.defaultDirection === 'rtl' ? 'rtl' : 'ltr'} onChange={v => onMetaChange?.({ defaultDirection: v })} />
     </section>
     <Toolbar editor={editor} settings={settings} setSettings={setSettings} onInsertMath={insertMath} onInsertMedia={insertMedia} onMediaAlign={setMediaAlign} onRawHtml={() => { setRawHtml(editor?.getHTML() || rawHtml); setRaw(!raw) }} />
     <div className="editor-surface" onContextMenu={event => { event.preventDefault(); setContextMenu(getContextMenu(event)) }}>
       {raw ? <textarea className="raw-editor" value={rawHtml} onChange={e => { setRawHtml(e.target.value); onSave(e.target.value) }} /> : <><EditorContent editor={editor} />{editor && <SelectionMenu editor={editor} settings={settings} setSettings={setSettings} />}</>}
     </div>
+    {editor && !raw && <TocPanel editor={editor} direction={note.defaultDirection || 'ltr'} />}
     <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     {equation && <EquationDock equation={equation} onChange={latex => setEquation(current => current ? { ...current, latex } : current)} onApply={applyEquation} onClose={closeEquation} />}
   </main>
+}
+
+function MetaSwitch({ label, options, value, onChange }) {
+  const next = options.find(o => o[0] !== value)[0]
+  return <div className="meta-switch"><span>{label}</span><button type="button" role="switch" aria-checked={value === options[1][0]} onClick={() => onChange(next)}>{options.map(o => <i key={o[0]} className={o[0] === value ? 'on' : ''}>{o[1]}</i>)}</button></div>
+}
+
+function TocPanel({ editor, direction }) {
+  const [open, setOpen] = useState(() => localStorage.getItem('uninotes-toc-open') !== '0')
+  const [side, setSide] = useState(() => localStorage.getItem('uninotes-toc-side') === 'left' ? 'left' : 'right')
+  const [top, setTop] = useState(() => Number(localStorage.getItem('uninotes-toc-top')) || 100)
+  const [holding, setHolding] = useState(false)
+  const dragged = useRef(false)
+  const startDrag = event => {
+    if (event.button !== 0 || event.target.closest('.toc-head button')) return
+    const startY = event.clientY, startTop = top
+    let next = startTop, active = false
+    const move = e => {
+      if (!active) { if (Math.abs(e.clientY - startY) > 6) cleanup(); return }
+      next = Math.max(50, Math.min(window.innerHeight - 80, startTop + e.clientY - startY))
+      setTop(next)
+    }
+    const timer = setTimeout(() => { active = true; dragged.current = true; setHolding(true) }, 100)
+    function cleanup() {
+      clearTimeout(timer)
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+    }
+    function up() {
+      cleanup()
+      if (active) {
+        localStorage.setItem('uninotes-toc-top', String(next))
+        setHolding(false)
+        setTimeout(() => { dragged.current = false }, 0)
+      }
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+  }
+  const flip = () => setSide(value => { const next = value === 'left' ? 'right' : 'left'; localStorage.setItem('uninotes-toc-side', next); return next })
+  const headings = []
+  const counters = []
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'heading' && node.textContent.trim()) {
+      const level = node.attrs.level
+      while (counters.length && counters[counters.length - 1].level > level) counters.pop()
+      if (counters.length && counters[counters.length - 1].level === level) counters[counters.length - 1].count++
+      else counters.push({ level, count: 1 })
+      headings.push({ pos, level, text: node.textContent, number: counters.map(item => item.count).join('.') + '.' })
+    }
+  })
+  const toggle = () => setOpen(value => { localStorage.setItem('uninotes-toc-open', value ? '0' : '1'); return !value })
+  const jump = pos => {
+    const dom = editor.view.nodeDOM(pos)
+    if (dom instanceof Element) dom.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const id = Date.now()
+    editor.view.dispatch(editor.state.tr.setMeta(tocFlashKey, { pos, id }))
+    setTimeout(() => { if (tocFlashKey.getState(editor.state)?.id === id) editor.view.dispatch(editor.state.tr.setMeta(tocFlashKey, null)) }, 3000)
+    editor.chain().setTextSelection(pos + 1).run()
+  }
+  if (!open) return <button className={`toc-toggle side-${side}`} onClick={toggle} title="Show table of contents" style={{ top }}><ListTree size={16} /></button>
+  return <nav className={`toc-panel side-${side}${holding ? ' dragging' : ''}`} aria-label="Table of contents" dir={direction} style={{ top }} onPointerDown={startDrag} onClickCapture={e => { if (dragged.current) { e.preventDefault(); e.stopPropagation() } }}>
+    <div className="toc-head" title="Press and hold, then drag up or down to move"><span><button onClick={flip} aria-label="Move to other side" title={side === 'left' ? 'Move to right' : 'Move to left'}><ArrowLeftRight size={14} /></button><button onClick={toggle} aria-label="Hide table of contents"><X size={14} /></button></span></div>
+    {headings.length === 0 ? <p className="toc-empty">Add headings to build a table of contents.</p> : <ul>{headings.map(h => <li key={h.pos} className={`lvl-${h.level}`} style={{ paddingInlineStart: (h.level - 1) * 12 }}><button onClick={() => jump(h.pos)} title={h.text}><span className="toc-num">{h.number.slice(0, -1).split('.').pop() + '.'}</span>{h.text}</button></li>)}</ul>}
+  </nav>
 }
 
 function folderTreeFromPaths(paths) {
@@ -975,7 +1098,7 @@ function FolderTree({ node, notes, selectedId, folderFilter, expandedFolders, on
         <button type="button" className="tree-expander" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${folder.name}`} onClick={() => onToggleFolder(folder.path)}>
           {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
-        <button data-folder-name={folder.path} onContextMenu={onContextMenu} className="tree-item" onClick={() => onSelectFolder(folder.path)}>
+        <button data-folder-name={folder.path} onContextMenu={onContextMenu} className="tree-item" onClick={() => { onSelectFolder(folder.path); onToggleFolder(folder.path) }}>
           <Folder size={16} /><span>{folder.name}</span><em>{folderNotes.length + [...folder.children.values()].reduce((count, child) => count + notes.filter(note => note.folder === child.path || note.folder.startsWith(`${child.path}/`)).length, 0)}</em>
         </button>
       </div>
@@ -1006,7 +1129,8 @@ function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]))
 }
 
-function ExportDialog({ note, settings, onClose }) {
+function ExportDialog({ note, settings, onClose: onCloseNow }) {
+  const [closing, onClose] = useAnimatedClose(onCloseNow)
   const [format, setFormat] = useState('pdf')
   const [theme, setTheme] = useState('light')
   const [status, setStatus] = useState('')
@@ -1077,7 +1201,7 @@ function ExportDialog({ note, settings, onClose }) {
     frame.print()
     setStatus('In the print dialog choose "Save as PDF" and turn off "Headers and footers" if shown.')
   }
-  return <div className="export-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+  return <div className={`export-backdrop${closing ? ' closing' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <div className="export-dialog" role="dialog" aria-modal="true" aria-label="Export note">
       <header><b>Export “{note.title}”</b><IconButton label="Close" onClick={onClose}><X size={16} /></IconButton></header>
       <div className="export-options">
@@ -1104,7 +1228,7 @@ function ExportDialog({ note, settings, onClose }) {
   </div>
 }
 
-function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, onSelect, onNewNote, onNewFolder, onOpenVault, onNewVault, folderFilter, setFolderFilter, collapsed, onToggle, onRenameFile, onRenameFolder, onDeleteFile, onDeleteFolder, onDeleteVault, onReveal }) {
+function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, onSelect, onNewNote, onNewFolder, onOpenVault, onNewVault, folderFilter, setFolderFilter, collapsed, onToggle, onRenameFile, onRenameFolder, onDeleteFile, onDeleteFolder, onDeleteVault, onReveal, onExport, settings, setSettings, onOpenSettings }) {
   const [contextMenu, setContextMenu] = useState(null)
   const [expandedFolders, setExpandedFolders] = useState(() => new Set())
   const folderTree = useMemo(() => folderTreeFromPaths(folders), [folders])
@@ -1133,6 +1257,7 @@ function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, on
     const folderName = target?.dataset.folderName
     if (noteId) {
       setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 230), y: Math.min(event.clientY, window.innerHeight - 170), title: 'Note', items: [
+        { label: 'Export', icon: Upload, action: () => onExport(noteId) },
         { label: 'Rename note', icon: File, action: () => onRenameFile(noteId) },
         { label: 'Delete note', icon: Trash2, action: () => onDeleteFile(noteId) },
         { label: 'Reveal in file explorer', icon: FolderOpen, action: () => onReveal({ type: 'note', id: noteId }) }
@@ -1157,27 +1282,28 @@ function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, on
     if (vault && !noteId && !folderName) items.splice(3, 0, { label: 'Close vault', icon: X, action: onDeleteVault }, { label: 'Reveal vault in file explorer', icon: FolderOpen, action: () => onReveal({ type: 'vault' }) })
     setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 230), y: Math.min(event.clientY, window.innerHeight - 170), title: 'Explorer', items })
   }
-  if (collapsed) return <><aside className="sidebar collapsed" onContextMenu={openMenu}><button className="expand-button" onClick={onToggle} aria-label="Expand sidebar"><PanelLeftOpen size={18} /></button><div className="collapsed-brand"><img src={zumnariesLogo} alt="Zuminaries logo" /></div></aside><ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} /></>
+  if (collapsed) return <><aside className="sidebar collapsed" onContextMenu={openMenu}><button className="expand-button" onClick={onToggle} aria-label="Expand sidebar"><PanelLeftOpen size={18} /></button><div className="collapsed-brand"><img src={zumnariesLogo} alt="Zuminaries logo" /></div><div className="sidebar-tools collapsed-tools"><IconButton label={settings.dark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={() => setSettings({ ...settings, dark: !settings.dark })}>{settings.dark ? <Sun size={16} /> : <Moon size={16} />}</IconButton><IconButton label="Settings" onClick={onOpenSettings}><Settings size={16} /></IconButton></div></aside><ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} /></>
   return <><aside className="sidebar" onContextMenu={openMenu}>
     <div className="brand"><div className="brand-mark"><img src={zumnariesLogo} alt="Zuminaries logo" /></div><div><strong>Mr.Summaries Notes</strong></div><button className="ghost-icon" onClick={onToggle}><PanelLeftClose size={17} /></button></div>
-    <div className="vault-header"><div><small>VAULT</small><b>{vault?.name || 'No vault opened'}</b></div><IconButton label="Vault menu" onClick={openMenu}><MoreHorizontal size={17} /></IconButton></div>
-    {!vault ? <div className="no-vault-actions"><p>No vault is open.</p><button onClick={onOpenVault}><Folder size={15} />Open vault</button><button onClick={onNewVault}><Plus size={15} />Create vault</button></div> : <><div className="sidebar-actions"><button onClick={onNewNote}><FilePlus2 size={15} />New note</button><button onClick={() => createFolder(folderFilter || '')}><FolderPlus size={15} />Folder</button></div>
-    <label className="search"><Search size={16} /><input placeholder="Search notes..." /><kbd>⌘ K</kbd></label>
+    
+    {!vault ? <><div className="vault-header"><div><b>{vault?.name || 'No vault opened'}</b></div><IconButton label="Vault menu" onClick={openMenu}><MoreHorizontal size={17} /></IconButton></div><div className="no-vault-actions"><p>No vault is open.</p><button onClick={onOpenVault}><Folder size={15} />Open vault</button><button onClick={onNewVault}><Plus size={15} />Create vault</button></div></> : <>
+    <label className="search"><Search size={16} /><input placeholder="Search notes..." /></label><div className="vault-header"><div><b>{vault?.name || 'No vault opened'}</b></div><IconButton label="Vault menu" onClick={openMenu}><MoreHorizontal size={17} /></IconButton></div>
     <div className="tree">
       {notes.filter(note => !note.folder).map(note => <button data-note-id={note.id} onContextMenu={openMenu} key={note.id} className={`tree-note tree-root-note ${selectedId === note.id ? 'selected' : ''}`} onClick={() => onSelect(note.id)}><File size={14} /><span>{note.title}</span></button>)}
       <FolderTree node={folderTree} notes={notes} selectedId={selectedId} folderFilter={folderFilter} expandedFolders={expandedFolders} onToggleFolder={toggleFolder} onSelectFolder={setFolderFilter} onSelectNote={onSelect} onContextMenu={openMenu} />
     </div></>}
-    <div className="sidebar-bottom"><div className="offline-pill"><span />Offline mode</div></div>
+    <div className="sidebar-bottom"><div className="sidebar-tools"><IconButton label={settings.dark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={() => setSettings({ ...settings, dark: !settings.dark })}>{settings.dark ? <Sun size={16} /> : <Moon size={16} />}</IconButton><IconButton label="Settings" onClick={onOpenSettings}><Settings size={16} /></IconButton></div></div>
   </aside><ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} /></>
 }
 
-function SettingsPanel({ settings, setSettings, onClose }) {
+function SettingsPanel({ settings, setSettings, onClose: onCloseNow }) {
+  const [closing, onClose] = useAnimatedClose(onCloseNow)
   useEffect(() => {
     const close = event => event.key === 'Escape' && onClose()
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
   }, [onClose])
-  return <div className="settings-overlay" onPointerDown={event => event.target === event.currentTarget && onClose()}><section className="settings-panel" onPointerDown={event => event.stopPropagation()}><header><b>Workspace settings</b><button onClick={onClose}><X size={18} /></button></header>
+  return <div className={`settings-overlay${closing ? ' closing' : ''}`} onPointerDown={event => event.target === event.currentTarget && onClose()}><section className="settings-panel" onPointerDown={event => event.stopPropagation()}><header><b>Workspace settings</b><button onClick={onClose}><X size={18} /></button></header>
     <ColorPicker label="Accent color" value={settings.accent} onChange={accent => setSettings({ ...settings, accent })} />
     {['h1', 'h2', 'h3', 'h4', 'h5', 'h6'].map(level => <ColorPicker key={level} label={`Heading ${level.slice(1)}`} value={settings.headingColors?.[level] || settings.headingColor} onChange={color => setSettings({ ...settings, headingColors: { ...(settings.headingColors || {}), [level]: color }, headingColor: level === 'h1' ? color : settings.headingColor })} />)}
     <ColorPicker label="Bold / text color" value={settings.boldColor} onChange={boldColor => setSettings({ ...settings, boldColor })} />
@@ -1225,6 +1351,20 @@ function TitleBar() {
 }
 
 export default function App() {
+  useEffect(() => {
+    if (!isTauri()) return
+    let unlisten
+    import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
+      const win = getCurrentWindow()
+      win.onCloseRequested(async event => {
+        event.preventDefault()
+        document.documentElement.classList.add('app-closing')
+        await new Promise(resolve => setTimeout(resolve, 260))
+        await win.destroy()
+      }).then(fn => { unlisten = fn })
+    })
+    return () => unlisten?.()
+  }, [])
   const [vault, setVault] = useLocalState('uninotes-vault', null)
   const [notes, setNotes] = useState([])
   const [folders, setFolders] = useState([])
@@ -1490,7 +1630,7 @@ export default function App() {
       setVaultError(`Could not open the location (${path}): ${error?.message || error}`)
     }
   }
-  const [exportOpen, setExportOpen] = useState(false)
+  const [exportOpen, setExportOpen] = useState(null)
   useEffect(() => {
     const headingColors = settings.headingColors || { h1: settings.headingColor, h2: settings.headingColor, h3: settings.headingColor, h4: settings.headingColor, h5: settings.headingColor, h6: settings.headingColor }
     document.documentElement.style.setProperty('--accent', settings.accent)
@@ -1504,13 +1644,12 @@ export default function App() {
   }, [])
   const noteCountLabel = useMemo(() => `${notes.length} notes`, [notes.length])
   if (vaultBusy) return <div className="app-shell theme-dark"><div className="empty-state"><h1>Checking local vault</h1></div></div>
-  return <div className={`app-root ${isTauri() ? 'has-titlebar' : ''} ${settings.dark ? 'theme-dark' : 'theme-light'}`}>
-  {isTauri() && <TitleBar />}
+  return <div className={`app-root ${settings.dark ? 'theme-dark' : 'theme-light'}`}>
   <div className={`app-shell density-${settings.density} ${settings.dark ? 'theme-dark' : 'theme-light'}`}>
-    {exportOpen && selected && <ExportDialog note={selected} settings={settings} onClose={() => setExportOpen(false)} />}
-    <VaultSidebar vault={vault} notes={notes} folders={folders} resetExpansionKey={vaultLoadVersion} selectedId={selectedId} onSelect={setSelectedId} onNewNote={newNote} onNewFolder={newFolder} onOpenVault={chooseVault} onNewVault={createVault} folderFilter={folderFilter} setFolderFilter={setFolderFilter} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} onRenameFile={renameFile} onRenameFolder={renameFolder} onDeleteFile={deleteFile} onDeleteFolder={deleteFolder} onDeleteVault={deleteVault} onReveal={revealItem} />
-    <div className="workspace"><header className="topbar"><div className="mobile-title"><Menu size={18} /><b>{selected?.title || 'No note selected'}</b></div><div className="topbar-actions"><button className="export-button" onClick={() => selected && setExportOpen(true)} disabled={!selected}><Upload size={15} />Export</button><IconButton label={settings.dark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={() => setSettings({ ...settings, dark: !settings.dark })}>{settings.dark ? <Sun size={16} /> : <Moon size={16} />}</IconButton><IconButton label="Settings" onClick={() => setShowSettings(true)}><Settings size={16} /></IconButton><div className="avatar">U</div></div></header>{vaultError && vault && <div className="vault-error" role="alert">{vaultError}</div>}
-      <div className="workspace-body">{selected ? <NoteEditor note={selected} settings={settings} setSettings={setSettings} onSave={updateNote} onMetaChange={updateNoteMeta} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div><footer className="statusbar"><span><span className="online-dot" />Local only</span><span>{noteCountLabel}</span><span>Mr.Summaries Notes v0.2</span></footer></div>
+    {exportOpen && notes.find(n => n.id === exportOpen) && <ExportDialog note={notes.find(n => n.id === exportOpen)} settings={settings} onClose={() => setExportOpen(null)} />}
+    <VaultSidebar vault={vault} notes={notes} folders={folders} resetExpansionKey={vaultLoadVersion} selectedId={selectedId} onSelect={setSelectedId} onNewNote={newNote} onNewFolder={newFolder} onOpenVault={chooseVault} onNewVault={createVault} folderFilter={folderFilter} setFolderFilter={setFolderFilter} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} onRenameFile={renameFile} onRenameFolder={renameFolder} onDeleteFile={deleteFile} onDeleteFolder={deleteFolder} onDeleteVault={deleteVault} onReveal={revealItem} onExport={setExportOpen} settings={settings} setSettings={setSettings} onOpenSettings={() => setShowSettings(true)} />
+    <div className="workspace"><header className="topbar"><div className="mobile-title"><Menu size={18} /><b>{selected?.title || 'No note selected'}</b></div><div className="topbar-actions" /></header>{vaultError && vault && <div className="vault-error" role="alert">{vaultError}</div>}
+      <div className="workspace-body">{selected ? <NoteEditor note={selected} settings={settings} setSettings={setSettings} onSave={updateNote} onMetaChange={updateNoteMeta} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div></div>
     {showSettings && <SettingsPanel settings={settings} setSettings={setSettings} onClose={() => setShowSettings(false)} />}
     {searchPanel && <SearchPanel notes={notes} selectedId={selectedId} initialScope={searchPanel.initialScope} replaceMode={searchPanel.replaceMode} onClose={() => setSearchPanel(null)} onSelectNote={id => { setSelectedId(id); setSearchPanel(current => current ? { ...current, initialScope: 'note' } : current) }} onReplace={replaceNotes} />}
     {settings.accentChosen === false && <FirstUsePanel settings={settings} setSettings={setSettings} onOpenVault={chooseVault} onCreateVault={createVault} />}
