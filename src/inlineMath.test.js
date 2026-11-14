@@ -45,3 +45,10 @@ test('inline math inherits sentence color and isolates left-to-right math in RTL
   assert.ok(has(rule('.math-node.math-inline math-field::part(container)'), 'padding-inline', '0'))
   assert.ok(has(rule('.math-node.math-inline math-field::part(content)'), 'padding-inline', '0'))
 })
+
+test('ordinary editor updates do not reopen the equation editor', () => {
+  const app = readFileSync(new URL('./App.jsx', import.meta.url), 'utf8')
+  const update = app.match(/onUpdate\(\{ editor: e \}\) \{([\s\S]*?)\n    \}/)
+  assert.ok(update, 'editor update handler must exist')
+  assert.doesNotMatch(update[1], /\b(?:openEquation|setEquation)\s*\(/)
+})

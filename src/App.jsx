@@ -470,6 +470,7 @@ export function MathNodeView({ node, getPos }) {
     if (fieldRef.current && fieldRef.current.value !== node.attrs.latex) fieldRef.current.value = node.attrs.latex
   }, [node.attrs.latex])
   const openEditor = event => {
+    if (event.button !== 0) return
     event.preventDefault()
     event.stopPropagation()
     const position = typeof getPos === 'function' ? getPos() : null
@@ -827,14 +828,11 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
   const [tocOpen, setTocOpen] = useState(() => localStorage.getItem('uninotes-toc-open') !== '0')
   const [tocSide, setTocSide] = useState(() => localStorage.getItem('uninotes-toc-side') === 'left' ? 'left' : 'right')
   const saveTimer = useRef()
-  const equationRef = useRef(null)
   const equationEditingRef = useRef(onEquationEditing)
   equationEditingRef.current = onEquationEditing
   useEffect(() => () => equationEditingRef.current(false), [])
-  useEffect(() => { equationRef.current = equation }, [equation])
   const openEquation = (position, node, isNew = false) => {
     const next = { position, latex: node.attrs.latex, originalLatex: node.attrs.latex, display: node.attrs.display, isNew }
-    equationRef.current = next
     setEquation(next)
   }
   const removeIfEmpty = current => {
@@ -857,7 +855,6 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
         return selectAfterEquation(tr, equation.position)
       })
     }
-    equationRef.current = null
     setEquation(null)
     onEquationEditing(false)
     editor.view.focus()
@@ -951,11 +948,6 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
       clearTimeout(saveTimer.current)
       onDraft(e.getHTML())
       saveTimer.current = setTimeout(() => onSave(e.getHTML()), 700)
-      if (!equationRef.current) {
-        const selection = e.state.selection
-        const node = selection.node || selection.$from.nodeBefore
-        if (node?.type.name === 'math') openEquation(selection.node ? selection.from : selection.from - node.nodeSize, node)
-      }
     }
   })
   useEffect(() => {
