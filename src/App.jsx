@@ -6,6 +6,8 @@ import { Extension, InputRule, Node, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { copyMedia, pasteClipboard } from './mediaClipboard'
+import { LineSpacing } from './lineSpacing'
+import { imageAspectRatio, imageWidthAttribute, mediaViewWidth, mediaWidth } from './mediaSizing'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -109,15 +111,10 @@ const colorPresets = [
   '#b91c1c', '#be185d', '#c084fc'
 ]
 
-function mediaWidth(width) {
-  const value = String(width || '100%')
-  return /^\d+(?:\.\d+)?$/.test(value) ? `${value}px` : value
-}
-
 const mediaViewOptions = {
   attrs: ({ node }) => ({
     class: `react-renderer node-${node.type.name} media-node media-align-${node.attrs.align || 'left'}`,
-    style: `width: ${mediaWidth(node.attrs.width)}`
+    style: `width: ${mediaViewWidth(node)}`
   })
 }
 
@@ -144,8 +141,11 @@ const MediaImage = Image.extend({
     return {
       ...(this.parent?.() || {}),
       align: { default: 'left', parseHTML: element => element.getAttribute('data-align') || 'left', renderHTML: attrs => ({ 'data-align': attrs.align, class: `media-align-${attrs.align}` }) },
-      width: { default: '100%', parseHTML: element => element.getAttribute('width') || '100%', renderHTML: attrs => ({ width: attrs.width, style: `width: ${mediaWidth(attrs.width)}` }) },
-      height: { default: null, parseHTML: element => element.getAttribute('height') || null, renderHTML: attrs => ({ height: attrs.height || undefined }) }
+      width: imageWidthAttribute,
+      height: { default: null, parseHTML: element => element.getAttribute('height') || element.style.height || null, renderHTML: attrs => {
+        const ratio = imageAspectRatio(attrs.width, attrs.height)
+        return { height: attrs.height || undefined, ...(ratio ? { style: `height: auto; aspect-ratio: ${ratio}` } : {}) }
+      } }
     }
   },
   addNodeView: () => ReactNodeViewRenderer(ResizableMediaView, mediaViewOptions)
@@ -182,7 +182,8 @@ function ResizableMediaView({ node, updateAttributes }) {
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', finish, { once: true })
   }
-  const mediaStyle = { width: '100%', height: node.attrs.height || 'auto' }
+  const ratio = node.type.name === 'image' ? imageAspectRatio(node.attrs.width, node.attrs.height) : null
+  const mediaStyle = { width: node.type.name === 'image' && !node.attrs.width ? 'auto' : '100%', height: ratio ? 'auto' : node.attrs.height ? mediaWidth(node.attrs.height) : 'auto', aspectRatio: ratio || undefined }
   const media = node.type.name === 'video'
     ? <video ref={mediaRef} src={node.attrs.src} controls preload="metadata" style={mediaStyle} data-video-src={node.attrs.src} />
     : <img ref={mediaRef} src={node.attrs.src} alt={node.attrs.alt || ''} style={mediaStyle} />
@@ -736,6 +737,7 @@ function Toolbar({ editor, settings, setSettings, onRawHtml, onInsertMath, onIns
   const textColor = lastTextColor(settings)
   const highlightColor = settings.highlightColor || defaultSettings.highlightColor
   const fontSize = editor.getAttributes('textStyle').fontSize || 'normal'
+  const lineHeight = editor.getAttributes(heading ? 'heading' : 'paragraph').lineHeight || ''
   return <div className="toolbar">
     <select aria-label="Block style" value={heading ? `h${heading}` : 'p'} onChange={e => {
       const v = e.target.value
@@ -746,6 +748,9 @@ function Toolbar({ editor, settings, setSettings, onRawHtml, onInsertMath, onIns
     <select aria-label="Text size" value={fontSize} onChange={e => {
       e.target.value === 'normal' ? editor.chain().focus().unsetFontSize().run() : editor.chain().focus().setFontSize(e.target.value).run()
     }}><option value="normal">Size</option>{['12px', '14px', '16px', '18px', '20px', '24px', '32px', '48px'].map(size => <option key={size} value={size}>{size.replace('px', '')}</option>)}{fontSize !== 'normal' && !['12px', '14px', '16px', '18px', '20px', '24px', '32px', '48px'].includes(fontSize) && <option value={fontSize}>{fontSize}</option>}</select>
+    <select aria-label="Line spacing" title="Line spacing" value={lineHeight} onChange={event => editor.chain().focus().setLineSpacing(event.target.value || null).run()}>
+      <option value="">Line spacing</option>{['1', '1.15', '1.5', '2'].map(value => <option key={value} value={value}>{value}</option>)}{lineHeight && !['1', '1.15', '1.5', '2'].includes(lineHeight) && <option value={lineHeight}>{lineHeight}</option>}
+    </select>
     <span className="toolbar-separator" />
     <IconButton label="Bold" active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}><b>B</b></IconButton>
     <IconButton label="Italic" active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}><i>I</i></IconButton>
@@ -833,7 +838,7 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
     input.click()
   }
   const editor = useEditor({
-    extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }), TocFlash, MathNode, VideoNode, MediaImage.configure({ allowBase64: true }), Table.configure({ resizable: true }), TableRow, TableHeader, TableCell, TextAlign.configure({ types: ['heading', 'paragraph', 'tableCell', 'tableHeader'] }), Underline, TextStyle, FontSize, Color, ContrastHighlight.configure({ multicolor: true }), Link.configure({ openOnClick: false }), Placeholder.configure({ placeholder: '' })],
+    extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }), TocFlash, MathNode, VideoNode, MediaImage.configure({ allowBase64: true }), Table.configure({ resizable: true }), TableRow, TableHeader, TableCell, TextAlign.configure({ types: ['heading', 'paragraph', 'tableCell', 'tableHeader'] }), LineSpacing, Underline, TextStyle, FontSize, Color, ContrastHighlight.configure({ multicolor: true }), Link.configure({ openOnClick: false }), Placeholder.configure({ placeholder: '' })],
     shouldRerenderOnTransaction: true,
     content: note.content,
     editorProps: {
@@ -1169,6 +1174,11 @@ function buildExportHtml(note, settings, theme) {
   const doc = new DOMParser().parseFromString(normalizeHighlights(note.content), 'text/html')
   doc.querySelectorAll('img[width],video[width]').forEach(node => {
     node.style.width = mediaWidth(node.getAttribute('width'))
+    const ratio = node.tagName === 'IMG' && imageAspectRatio(node.getAttribute('width'), node.getAttribute('height'))
+    if (ratio) {
+      node.style.height = 'auto'
+      node.style.aspectRatio = ratio
+    }
   })
   doc.querySelectorAll('[data-math-inline],[data-math-block]').forEach(node => {
     node.textContent = node.getAttribute('data-math-inline') ?? node.getAttribute('data-math-block') ?? ''
