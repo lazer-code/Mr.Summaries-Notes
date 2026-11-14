@@ -5,6 +5,7 @@ import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor } from
 import { Extension, InputRule, Node, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { copyMedia, pasteClipboard } from './mediaClipboard'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -22,7 +23,7 @@ import TextAlign from '@tiptap/extension-text-align'
 import zumnariesLogo from './assets/zumnaries-logo.png'
 import {
   AlignCenter, AlignLeft, AlignRight, Check, ChevronDown, ChevronRight, Code2, Eraser, File, FilePlus2, Folder, FolderPlus,
-  Image as ImageIcon, Link2, Minus, Quote, Table2, Video, Copy, Palette,
+  Image as ImageIcon, Link2, Minus, Quote, Table2, Video, Copy, Scissors, ClipboardPaste, Palette,
   Keyboard, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings,
   Sun, Moon, Trash2, Upload, X, Highlighter, FolderOpen, Printer, Download, ListTree, ArrowLeftRight, Pin
 } from 'lucide-react'
@@ -108,6 +109,18 @@ const colorPresets = [
   '#b91c1c', '#be185d', '#c084fc'
 ]
 
+function mediaWidth(width) {
+  const value = String(width || '100%')
+  return /^\d+(?:\.\d+)?$/.test(value) ? `${value}px` : value
+}
+
+const mediaViewOptions = {
+  attrs: ({ node }) => ({
+    class: `react-renderer node-${node.type.name} media-node media-align-${node.attrs.align || 'left'}`,
+    style: `width: ${mediaWidth(node.attrs.width)}`
+  })
+}
+
 const VideoNode = Node.create({
   name: 'video',
   group: 'block',
@@ -122,8 +135,8 @@ const VideoNode = Node.create({
     height: { default: null }
   }),
   parseHTML: () => [{ tag: 'video[data-video-src]', getAttrs: node => ({ src: node.getAttribute('data-video-src'), align: node.getAttribute('data-align') || 'left', width: node.getAttribute('width') || '100%', height: node.getAttribute('height') || null }) }],
-  renderHTML: ({ node }) => ['video', { 'data-video-src': node.attrs.src, src: node.attrs.src, controls: 'controls', preload: 'metadata', 'data-align': node.attrs.align, width: node.attrs.width, height: node.attrs.height || undefined, class: `media-align-${node.attrs.align}` }],
-  addNodeView: () => ReactNodeViewRenderer(ResizableMediaView)
+  renderHTML: ({ node }) => ['video', { 'data-video-src': node.attrs.src, src: node.attrs.src, controls: 'controls', preload: 'metadata', 'data-align': node.attrs.align, width: node.attrs.width, height: node.attrs.height || undefined, style: `width: ${mediaWidth(node.attrs.width)}`, class: `media-align-${node.attrs.align}` }],
+  addNodeView: () => ReactNodeViewRenderer(ResizableMediaView, mediaViewOptions)
 })
 
 const MediaImage = Image.extend({
@@ -131,11 +144,11 @@ const MediaImage = Image.extend({
     return {
       ...(this.parent?.() || {}),
       align: { default: 'left', parseHTML: element => element.getAttribute('data-align') || 'left', renderHTML: attrs => ({ 'data-align': attrs.align, class: `media-align-${attrs.align}` }) },
-      width: { default: '100%', parseHTML: element => element.getAttribute('width') || '100%', renderHTML: attrs => ({ width: attrs.width }) },
+      width: { default: '100%', parseHTML: element => element.getAttribute('width') || '100%', renderHTML: attrs => ({ width: attrs.width, style: `width: ${mediaWidth(attrs.width)}` }) },
       height: { default: null, parseHTML: element => element.getAttribute('height') || null, renderHTML: attrs => ({ height: attrs.height || undefined }) }
     }
   },
-  addNodeView: () => ReactNodeViewRenderer(ResizableMediaView)
+  addNodeView: () => ReactNodeViewRenderer(ResizableMediaView, mediaViewOptions)
 })
 
 function ResizableMediaView({ node, updateAttributes }) {
@@ -169,11 +182,11 @@ function ResizableMediaView({ node, updateAttributes }) {
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', finish, { once: true })
   }
-  const mediaStyle = { width: node.attrs.width || '100%', height: node.attrs.height || 'auto' }
+  const mediaStyle = { width: '100%', height: node.attrs.height || 'auto' }
   const media = node.type.name === 'video'
     ? <video ref={mediaRef} src={node.attrs.src} controls preload="metadata" style={mediaStyle} data-video-src={node.attrs.src} />
     : <img ref={mediaRef} src={node.attrs.src} alt={node.attrs.alt || ''} style={mediaStyle} />
-  return <NodeViewWrapper className={`resizable-media media-align-${node.attrs.align || 'left'} ${active ? 'is-resizing' : ''}`} onPointerDown={() => setActive(true)}>
+  return <NodeViewWrapper className={`resizable-media ${active ? 'is-resizing' : ''}`} onPointerDown={() => setActive(true)}>
     {media}
     <span className="resize-handle resize-handle-nw" onPointerDown={event => beginResize(event, 'nw')} />
     <span className="resize-handle resize-handle-ne" onPointerDown={event => beginResize(event, 'ne')} />
@@ -658,10 +671,10 @@ function ContextMenu({ menu: menuProp, onClose }) {
   }, [onClose])
   useEffect(() => { firstItem.current?.focus() }, [menu])
   if (!menu) return null
-  return <div className={`context-menu${closing ? ' closing' : ''}`} style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
+  return createPortal(<div className={`context-menu${closing ? ' closing' : ''}`} style={{ left: menu.x, top: menu.y, maxHeight: `calc(100vh - ${Math.max(0, menu.y)}px - 8px)` }} onPointerDown={event => event.stopPropagation()}>
     <div className="context-menu-title">{menu.title}</div>
     {menu.items.map((item, index) => <button ref={index === 0 ? firstItem : null} key={item.label} disabled={item.disabled} onClick={() => { item.action(); onClose() }}><item.icon size={15} /><span>{item.label}</span><kbd>{item.shortcut || ''}</kbd></button>)}
-  </div>
+  </div>, document.querySelector('.app-root') || document.body)
 }
 
 function htmlTextContent(html) {
@@ -911,12 +924,14 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
   const focusTarget = target => {
     if (!editor || !target) return
     try {
-      const position = editor.view.posAtDOM(target, 0)
+      const mediaNode = target.matches('img,video') ? target.closest('.media-node') : null
+      const position = editor.view.posAtDOM(mediaNode || target, 0)
       if (target.matches('td,th')) editor.commands.setCellSelection({ anchorCell: position, headCell: position })
       else if (target.matches('img,video')) editor.commands.setNodeSelection(position)
       else editor.commands.setTextSelection(Math.max(1, position))
     } catch {}
   }
+  const clipboardAction = action => action().catch(error => window.alert(`Clipboard error: ${errorMessage(error, 'Clipboard operation failed.')}`))
   const setMediaAttribute = (type, attrs) => editor?.chain().focus().updateAttributes(type, attrs).run()
   const setMediaAlign = align => {
     if (!editor) return
@@ -926,9 +941,17 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
   const getContextMenu = event => {
     const target = event.target instanceof Element ? event.target : null
     const selected = editor?.state.selection
-    const hasSelection = Boolean(selected && !selected.empty)
-    if (target && editor && !target.closest('.math-node')) focusTarget(target.closest('td,th,table,img,video,pre,h1,h2,h3,h4,h5,h6,a,li') || target)
-    const base = { x: Math.min(event.clientX, window.innerWidth - 250), y: Math.min(event.clientY, window.innerHeight - 360) }
+    let hasSelection = Boolean(selected && !selected.empty)
+    if (target && editor && !target.closest('.math-node')) {
+      const media = target.closest('img,video')
+      if (media) focusTarget(media)
+      else {
+        const position = editor.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos
+        if (position != null && (!hasSelection || position < selected.from || position > selected.to)) editor.commands.setTextSelection(position)
+      }
+      hasSelection = !editor.state.selection.empty
+    }
+    const base = { x: Math.max(8, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 360)) }
     if (target?.closest('.math-node')) {
       const nodeElement = target.closest('.math-node')
       return { ...base, title: 'Equation', items: [
@@ -940,7 +963,7 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
       { label: 'Edit graph', icon: Table2, action: () => window.alert('Graph editing is local-only; replace this embed with a new local asset.') },
       { label: 'Delete graph', icon: Trash2, action: () => editor.chain().focus().deleteSelection().run() }
     ] }
-    if (target?.closest('table')) return { ...base, title: 'Table', items: [
+    if (target?.closest('table') && !target.closest('img,video')) return { ...base, title: 'Table', items: [
       { label: 'Select this cell', icon: Table2, action: () => focusTarget(target.closest('td,th')) },
       { label: 'Add row below', icon: Plus, action: () => editor.chain().focus().addRowAfter().run() },
       { label: 'Add column right', icon: Plus, action: () => editor.chain().focus().addColumnAfter().run() },
@@ -951,21 +974,25 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
       { label: 'Delete table', icon: Trash2, action: () => editor.chain().focus().deleteTable().run() }
     ] }
     if (target?.tagName === 'IMG') return { ...base, title: 'Image', items: [
+      { label: 'Copy image', icon: Copy, action: () => clipboardAction(() => copyMedia(editor)) },
+      { label: 'Cut image', icon: Scissors, action: () => clipboardAction(() => copyMedia(editor, true)) },
       { label: 'Replace image', icon: Upload, action: () => insertMedia('image') },
       { label: 'Align left', icon: AlignLeft, action: () => setMediaAttribute('image', { align: 'left' }) },
       { label: 'Align center', icon: AlignCenter, action: () => setMediaAttribute('image', { align: 'center' }) },
       { label: 'Align right', icon: AlignRight, action: () => setMediaAttribute('image', { align: 'right' }) },
-      { label: 'Width 50%', icon: ImageIcon, action: () => setMediaAttribute('image', { width: '50%' }) },
-      { label: 'Width 100%', icon: ImageIcon, action: () => setMediaAttribute('image', { width: '100%' }) },
+      { label: 'Width 50%', icon: ImageIcon, action: () => setMediaAttribute('image', { width: '50%', height: null }) },
+      { label: 'Width 100%', icon: ImageIcon, action: () => setMediaAttribute('image', { width: '100%', height: null }) },
       { label: 'Delete image', icon: Trash2, action: () => editor.chain().focus().deleteSelection().run() }
     ] }
     if (target?.tagName === 'VIDEO') return { ...base, title: 'Video', items: [
+      { label: 'Copy video', icon: Copy, action: () => clipboardAction(() => copyMedia(editor)) },
+      { label: 'Cut video', icon: Scissors, action: () => clipboardAction(() => copyMedia(editor, true)) },
       { label: 'Replace video', icon: Upload, action: () => insertMedia('video') },
       { label: 'Align left', icon: AlignLeft, action: () => setMediaAttribute('video', { align: 'left' }) },
       { label: 'Align center', icon: AlignCenter, action: () => setMediaAttribute('video', { align: 'center' }) },
       { label: 'Align right', icon: AlignRight, action: () => setMediaAttribute('video', { align: 'right' }) },
-      { label: 'Width 50%', icon: Video, action: () => setMediaAttribute('video', { width: '50%' }) },
-      { label: 'Width 100%', icon: Video, action: () => setMediaAttribute('video', { width: '100%' }) },
+      { label: 'Width 50%', icon: Video, action: () => setMediaAttribute('video', { width: '50%', height: null }) },
+      { label: 'Width 100%', icon: Video, action: () => setMediaAttribute('video', { width: '100%', height: null }) },
       { label: 'Delete video', icon: Trash2, action: () => editor.chain().focus().deleteSelection().run() }
     ] }
     if (target?.closest('a')) return { ...base, title: 'Link', items: [
@@ -1004,7 +1031,13 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
       <MetaSwitch label="Direction" options={[['ltr', 'LTR'], ['rtl', 'RTL']]} value={note.defaultDirection === 'rtl' ? 'rtl' : 'ltr'} onChange={v => onMetaChange?.({ defaultDirection: v })} />
     </section>
     <Toolbar editor={editor} settings={settings} setSettings={setSettings} onInsertMath={insertMath} onInsertMedia={insertMedia} onMediaAlign={setMediaAlign} onRawHtml={() => { setRawHtml(editor?.getHTML() || rawHtml); setRaw(!raw) }} />
-    <div className="editor-surface" onContextMenu={event => { event.preventDefault(); setContextMenu(getContextMenu(event)) }}>
+    <div className="editor-surface" onContextMenu={event => {
+      if (raw || !editor) return
+      event.preventDefault()
+      const menu = getContextMenu(event)
+      if (!['Equation', 'Graph'].includes(menu.title)) menu.items.push({ label: 'Paste', icon: ClipboardPaste, action: () => clipboardAction(() => pasteClipboard(editor)) })
+      setContextMenu(menu)
+    }}>
       {raw ? <textarea className="raw-editor" value={rawHtml} onChange={e => { setRawHtml(e.target.value); onSave(e.target.value) }} /> : <><EditorContent editor={editor} />{editor && <SelectionMenu editor={editor} settings={settings} setSettings={setSettings} />}</>}
     </div>
     {editor && !raw && <TocPanel editor={editor} direction={note.defaultDirection || 'ltr'} />}
@@ -1134,6 +1167,9 @@ function buildExportHtml(note, settings, theme) {
   const align = note.defaultAlign || 'left'
   const direction = note.defaultDirection || 'ltr'
   const doc = new DOMParser().parseFromString(normalizeHighlights(note.content), 'text/html')
+  doc.querySelectorAll('img[width],video[width]').forEach(node => {
+    node.style.width = mediaWidth(node.getAttribute('width'))
+  })
   doc.querySelectorAll('[data-math-inline],[data-math-block]').forEach(node => {
     node.textContent = node.getAttribute('data-math-inline') ?? node.getAttribute('data-math-block') ?? ''
   })
