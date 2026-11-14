@@ -1113,7 +1113,7 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
     </section>
     <Toolbar editor={editor} settings={settings} setSettings={setSettings} onInsertMath={insertMath} onInsertMedia={insertMedia} onMediaAlign={setMediaAlign} onRawHtml={() => { setRawHtml(editor?.getHTML() || rawHtml); setRaw(!raw) }} />
     <div className="document-area">
-      <div className={`document-layout side-${tocSide}`}>
+      <div className={`document-layout side-${tocSide}${!editor || raw ? ' toc-absent' : tocOpen ? '' : ' toc-collapsed'}`}>
         <div className="editor-surface" onContextMenu={event => {
           if (raw || !editor) return
           event.preventDefault()

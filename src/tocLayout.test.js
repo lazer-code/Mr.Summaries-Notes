@@ -6,14 +6,21 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import postcss from 'postcss'
 import { createServer } from 'vite'
 
-test('contents dock reserves space beside the page and stacks in narrow containers', () => {
+test('page stays centered with either contents side and open or closed', () => {
   const css = postcss.parse(readFileSync(new URL('./styles.css', import.meta.url), 'utf8'))
   const rule = (nodes, selector) => nodes.find(node => node.type === 'rule' && node.selectors.includes(selector))
   const has = (node, prop, value) => node.nodes.some(decl => decl.prop === prop && decl.value === value)
-  assert.ok(has(rule(css.nodes, '.document-layout'), 'display', 'flex'))
-  assert.ok(has(rule(css.nodes, '.document-layout>.toc-dock'), 'flex', '0 0 220px'))
-  assert.ok(has(rule(css.nodes, '.document-layout.side-left>.toc-dock'), 'order', '-1'))
-  const narrow = css.nodes.find(node => node.type === 'atrule' && node.name === 'container' && node.params === '(max-width:700px)')
+  const layout = rule(css.nodes, '.document-layout')
+  assert.ok(has(layout, 'display', 'grid'))
+  assert.ok(has(layout, 'grid-template-columns', 'var(--toc-space) minmax(0,1fr) var(--toc-space)'))
+  assert.ok(has(layout, '--toc-space', '220px'))
+  assert.ok(has(rule(css.nodes, '.document-layout.toc-collapsed'), '--toc-space', '34px'))
+  assert.ok(has(rule(css.nodes, '.document-layout.toc-absent'), '--toc-space', '0px'))
+  assert.ok(has(rule(css.nodes, '.document-layout>.editor-surface'), 'grid-column', '2'))
+  assert.ok(has(rule(css.nodes, '.document-layout>.toc-dock'), 'grid-column', '3'))
+  assert.ok(has(rule(css.nodes, '.document-layout.side-left>.toc-dock'), 'grid-column', '1'))
+  const narrow = css.nodes.find(node => node.type === 'atrule' && node.name === 'container' && node.params === '(max-width:900px)')
+  assert.ok(has(rule(narrow.nodes, '.document-layout'), 'display', 'flex'))
   assert.ok(has(rule(narrow.nodes, '.document-layout'), 'flex-direction', 'column'))
   assert.ok(has(rule(narrow.nodes, '.document-layout>.toc-dock'), 'order', '-1'))
 })
