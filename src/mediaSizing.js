@@ -3,6 +3,12 @@ export function mediaWidth(width) {
   return /^\d+(?:\.\d+)?$/.test(value) ? `${value}px` : value
 }
 
+export const mediaAlignmentAttribute = {
+  default: 'center',
+  parseHTML: element => element.getAttribute('data-align') || 'left',
+  renderHTML: attrs => ({ 'data-align': attrs.align, class: `media-align-${attrs.align}` })
+}
+
 export const imageWidthAttribute = {
   default: null,
   parseHTML: element => element.getAttribute('width') || element.style.width || null,
@@ -39,5 +45,8 @@ export function resetForeignImageSize(image) {
 export function normalizePastedImages(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   doc.querySelectorAll('img').forEach(resetForeignImageSize)
+  doc.querySelectorAll('img, video[data-video-src]').forEach(media => {
+    if (!media.getAttribute('data-align')) media.setAttribute('data-align', 'center')
+  })
   return doc.body.innerHTML
 }

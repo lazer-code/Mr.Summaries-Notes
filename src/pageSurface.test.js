@@ -19,7 +19,7 @@ test('editor page has a bounded surface against themed workspace backgrounds', (
     assert.ok(canvas.background)
     assert.notEqual(canvas.background, page.background)
   }
-  const print = css.nodes.findLast(node => node.type === 'atrule' && node.name === 'media' && node.params === 'print')
+  const print = css.nodes.findLast(node => node.type === 'atrule' && node.name === 'media' && node.params === 'print' && node.nodes.some(rule => rule.selectors?.includes('.theme-dark .editor-pane .editor-surface')))
   const reset = print.nodes.find(node => node.selectors?.includes('.theme-dark .editor-pane .editor-surface'))
   assert.ok(reset.nodes.some(node => node.prop === 'box-shadow' && node.value === 'none'))
 })
