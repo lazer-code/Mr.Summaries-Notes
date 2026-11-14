@@ -12,7 +12,7 @@
 .context-menu button:hover:not(:disabled){background:#202735;color:#fff}
 .context-menu button:disabled{opacity:.35;cursor:not-allowed}
 .context-menu button kbd{margin-left:auto;color:#687386;font-size:9px}
-.search-overlay{position:fixed;inset:0;z-index:20;display:flex;align-items:flex-start;justify-content:center;padding:11vh 16px 20px;background:#00000080}
+.search-overlay{position:fixed;inset:0;z-index:2100;display:flex;align-items:flex-start;justify-content:center;padding:11vh 16px 20px;background:#00000080}
 .search-panel{width:min(520px,100%);max-height:min(620px,80vh);overflow:auto;padding:18px;border:1px solid #3b4658;border-radius:12px;background:#171c25;box-shadow:0 20px 55px #000b}
 .search-panel header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:16px}.search-panel header b{display:block;color:#f0f3f8;font-size:15px}.search-panel header small{display:block;margin-top:3px;color:#8893a6;font-size:10px}.search-panel header button{color:#9aa5b7}
 .search-panel label{display:block;margin:11px 0;color:#9da8ba;font-size:10px;text-transform:uppercase;letter-spacing:.04em}.search-panel input{display:block;width:100%;margin-top:5px;padding:9px 10px;border:1px solid #354052;border-radius:7px;background:#0f131a;color:#e8ebf2;outline:0;font-size:12px}.search-panel input:focus{border-color:var(--accent)}
