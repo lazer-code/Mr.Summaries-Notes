@@ -151,7 +151,7 @@ const MediaImage = Image.extend({
   addNodeView: () => ReactNodeViewRenderer(ResizableMediaView, mediaViewOptions)
 })
 
-function ResizableMediaView({ node, updateAttributes }) {
+export function ResizableMediaView({ node, updateAttributes }) {
   const mediaRef = useRef(null)
   const resizeRef = useRef(null)
   const [active, setActive] = useState(false)
@@ -180,8 +180,8 @@ function ResizableMediaView({ node, updateAttributes }) {
   const ratio = node.type.name === 'image' ? imageAspectRatio(node.attrs.width, node.attrs.height) : null
   const mediaStyle = { width: node.type.name === 'image' && !node.attrs.width ? 'auto' : '100%', height: ratio ? 'auto' : node.attrs.height ? mediaWidth(node.attrs.height) : 'auto', aspectRatio: ratio || undefined }
   const media = node.type.name === 'video'
-    ? <video ref={mediaRef} src={node.attrs.src} controls preload="metadata" style={mediaStyle} data-video-src={node.attrs.src} />
-    : <img ref={mediaRef} src={node.attrs.src} alt={node.attrs.alt || ''} style={mediaStyle} />
+    ? <video ref={mediaRef} src={node.attrs.src} controls preload="metadata" style={mediaStyle} data-video-src={node.attrs.src} data-drag-handle draggable />
+    : <img ref={mediaRef} src={node.attrs.src} alt={node.attrs.alt || ''} style={mediaStyle} data-drag-handle draggable />
   return <NodeViewWrapper className={`resizable-media ${active ? 'is-resizing' : ''}`} onPointerDown={() => setActive(true)}>
     {media}
     <span className="resize-handle resize-handle-nw" onPointerDown={event => beginResize(event, 'nw')} />

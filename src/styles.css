@@ -28,6 +28,8 @@
 .editor-content .media-align-left{margin-left:0;margin-right:auto}.editor-content .media-align-center{margin-left:auto;margin-right:auto}.editor-content .media-align-right{margin-left:auto;margin-right:0}
 .editor-content .media-node.media-align-left,.editor-content img.media-align-left,.editor-content video.media-align-left{display:block}
 .app-root .selection-menu{z-index:1000}.selection-menu select{border:0;background:transparent;color:var(--p-text);font-size:11px}
+.theme-dark .toolbar select,.theme-dark .selection-menu select{color-scheme:dark}.theme-dark .toolbar select option,.theme-dark .selection-menu select option{background:var(--p-panel,#151517);color:var(--p-text,#ececef)}
+.theme-light .toolbar select,.theme-light .selection-menu select{color-scheme:light}.theme-light .toolbar select option,.theme-light .selection-menu select option{background:var(--p-panel,#fff);color:var(--p-text,#202936)}
 .file-title-section{display:flex;align-items:end;gap:12px;padding:12px 14px;margin-bottom:16px;border:1px solid #252d3b;border-radius:9px;background:#141923}.file-title-section label{display:flex;flex-direction:column;gap:5px;color:#7f899a;font-size:10px;letter-spacing:.04em;text-transform:uppercase}.file-title-section label:first-child{flex:1}.file-title-section input,.file-title-section select{min-width:0;border:1px solid #30394b;border-radius:6px;background:#0f131a;color:#e3e7ef;padding:7px 9px;font-size:12px;text-transform:none;outline:0}.file-title-section input:focus,.file-title-section select:focus{border-color:var(--accent)}
 .editor-content td.selectedCell,.editor-content th.selectedCell{background:#37315d!important;box-shadow:inset 0 0 0 1px var(--accent)}
 .empty-state{margin:auto;color:#8791a3;font-size:14px}
