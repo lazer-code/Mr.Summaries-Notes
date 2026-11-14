@@ -14,6 +14,7 @@ import { trackHeading } from './tocTracking'
 import { createSerialQueue, reconcileVaultNotes, saveTrackedNote } from './vaultSync'
 import { selectAfterEquation } from './equationNavigation'
 import { normalizeEquationMarkup } from './equationMarkup'
+import { convertLatexToMathMl } from 'mathlive'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -1286,8 +1287,15 @@ function buildExportHtml(note, settings, theme) {
       node.style.aspectRatio = ratio
     }
   })
-  doc.querySelectorAll('[data-math-inline],[data-math-block]').forEach(node => {
-    node.textContent = node.getAttribute('data-math-inline') ?? node.getAttribute('data-math-block') ?? ''
+    doc.querySelectorAll('[data-math-inline],[data-math-block]').forEach(node => {
+    const isBlock = node.hasAttribute('data-math-block')
+    const latex = node.getAttribute(isBlock ? 'data-math-block' : 'data-math-inline') || ''
+    try {
+      const mathml = convertLatexToMathMl(latex)
+      node.innerHTML = `<math display="${isBlock ? 'block' : 'inline'}">${mathml}</math>`
+    } catch {
+      node.textContent = latex
+    }
   })
   const extra = `html{background:${dark ? '#0e1016' : '#fff'}}body{overflow:auto;background:${dark ? '#0e1016' : '#fff'}}.workspace-body{overflow:visible;min-height:100vh}.editor-pane{margin:0 auto;width:100%;max-width:none}.editor-content strong,.theme-light .editor-content strong{color:var(--bold)}[data-math-inline]{display:inline-block;direction:ltr;font-family:'Cambria Math',Georgia,serif;font-style:italic}[data-math-block]{display:block;text-align:center;margin:0;direction:ltr;font-family:'Cambria Math',Georgia,serif;font-style:italic}html,body,*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@page{margin:0}@media print{html,body{margin:0;height:auto;overflow:visible}.workspace-body{min-height:0;height:auto}.editor-pane{width:100%;margin:0}}`
   const css = `${appCss}\n${extra}`
