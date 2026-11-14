@@ -2,6 +2,9 @@
 
 Mr.Summaries Notes is an offline-first React/Vite notes editor. The browser build remains available as a PWA, and the same frontend can run in a Tauri v2 desktop window with native folder dialogs and filesystem access.
 
+To display images or videos side by side, place them next to each other in the note, align them left, and resize them to fit (for example, choose **Width 50%** from each media item's right-click menu).
+Right-click an image or video to copy or cut it, and right-click in the editor to paste. Clipboard access may require permission; keyboard clipboard shortcuts remain available.
+
 ## Web development
 
 ```powershell
