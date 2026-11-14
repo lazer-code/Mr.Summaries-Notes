@@ -4,10 +4,12 @@ import appCss from './styles.css?inline'
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor } from '@tiptap/react'
 import { Extension, InputRule, Node, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { DOMParser as ProseMirrorDOMParser } from '@tiptap/pm/model'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { copyMedia, pasteClipboard } from './mediaClipboard'
 import { documentLineSpacing, LineSpacing } from './lineSpacing'
 import { imageAspectRatio, imageWidthAttribute, mediaViewWidth, mediaWidth, normalizePastedImages, resizeMediaDimensions } from './mediaSizing'
+import { findDocumentMatches, revealSearchMatch, searchShortcut } from './searchMatches'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -714,15 +716,42 @@ function replaceHtmlText(html, query, replacement) {
   return { html: doc.body?.innerHTML || html, count }
 }
 
-function SearchPanel({ notes, selectedId, initialScope, replaceMode, onClose: onCloseNow, onSelectNote, onReplace }) {
+export function SearchMatchResult({ note, match, onSelectMatch }) {
+  return <button onClick={() => onSelectMatch(note.id, match)}><span dir="auto">{match.before}<mark className="search-match">{match.text}</mark>{match.after}</span></button>
+}
+
+export function SearchMatchList({ results, scope, onSelectMatch }) {
+  if (scope !== 'vault') return results.map(({ note, match }) => <SearchMatchResult key={`${note.id}:${match.from}`} note={note} match={match} onSelectMatch={onSelectMatch} />)
+  const groups = new Map()
+  results.forEach(({ note, match }) => {
+    if (!groups.has(note.id)) groups.set(note.id, { note, matches: [] })
+    groups.get(note.id).matches.push(match)
+  })
+  return [...groups.values()].map(({ note, matches }) => <section key={note.id} className="search-result-group" aria-label={note.fileName || note.title}>
+    <div className="search-result-group-title" dir="auto">{note.fileName || note.title}</div>
+    {matches.map(match => <SearchMatchResult key={match.from} note={note} match={match} onSelectMatch={onSelectMatch} />)}
+  </section>)
+}
+
+function SearchPanel({ notes, selectedId, activeEditor, initialScope, replaceMode, onClose: onCloseNow, onSelectMatch, onSelectNote, onReplace }) {
   const [closing, onClose] = useAnimatedClose(onCloseNow)
   const [query, setQuery] = useState('')
   const [replacement, setReplacement] = useState('')
   const scope = initialScope === 'vault' ? 'vault' : 'note'
   const selectedNote = notes.find(note => note.id === selectedId) || notes[0]
   const candidates = scope === 'vault' ? notes : selectedNote ? [selectedNote] : []
-  const results = candidates.map(note => ({ note, count: countTextMatches(htmlTextContent(note.content), query) })).filter(result => result.count > 0)
-  const total = results.reduce((sum, result) => sum + result.count, 0)
+  const results = replaceMode
+    ? candidates.map(note => ({ note, count: countTextMatches(htmlTextContent(note.content), query) })).filter(result => result.count > 0)
+    : candidates.flatMap(note => {
+      if (!query || !activeEditor || activeEditor.editor.isDestroyed) return []
+      const current = note.id === activeEditor.noteId
+      const doc = current && !activeEditor.raw
+        ? activeEditor.editor.state.doc
+        : ProseMirrorDOMParser.fromSchema(activeEditor.editor.schema).parse(new DOMParser().parseFromString(current ? activeEditor.rawHtml : note.content || '', 'text/html').body)
+      return findDocumentMatches(doc, query).map(match => ({ note, match }))
+    })
+  const total = replaceMode ? results.reduce((sum, result) => sum + result.count, 0) : results.length
+  const noteCount = replaceMode ? results.length : new Set(results.map(result => result.note.id)).size
   useEffect(() => {
     const close = event => event.key === 'Escape' && onClose()
     window.addEventListener('keydown', close)
@@ -733,8 +762,10 @@ function SearchPanel({ notes, selectedId, initialScope, replaceMode, onClose: on
       <header><div><b id="search-title">{replaceMode ? 'Replace text' : 'Find text'}</b><small>{scope === 'vault' ? 'Across all notes in this vault' : 'Within the current note'}</small></div><button onClick={onClose} aria-label="Close search"><X size={18} /></button></header>
       <label>Search<input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Enter text to find" /></label>
       {replaceMode && <label>Replace with<input value={replacement} onChange={event => setReplacement(event.target.value)} placeholder="Replacement text" /></label>}
-      <div className="search-summary">{query ? `${total} match${total === 1 ? '' : 'es'} in ${results.length} note${results.length === 1 ? '' : 's'}` : 'Type a query to search.'}</div>
-      <div className="search-results">{results.map(({ note, count }) => <button key={note.id} onClick={() => onSelectNote(note.id)}><span>{note.title}</span><em>{count}</em></button>)}{query && !results.length && <p>No matches found.</p>}</div>
+      <div className="search-summary">{query ? `${total} match${total === 1 ? '' : 'es'} in ${noteCount} note${noteCount === 1 ? '' : 's'}` : 'Type a query to search.'}</div>
+      <div className="search-results">{replaceMode
+        ? results.map(({ note, count }) => <button key={note.id} onClick={() => onSelectNote(note.id)}><span>{scope === 'vault' ? note.fileName || note.title : note.title}</span><em>{count}</em></button>)
+        : <SearchMatchList results={results} scope={scope} onSelectMatch={onSelectMatch} />}{query && !results.length && <p>No matches found.</p>}</div>
       {replaceMode && <button className="search-replace" disabled={!query || !total} onClick={() => onReplace({ query, replacement, scope })}>Replace all</button>}
     </section>
   </div>
@@ -782,7 +813,7 @@ function Toolbar({ editor, settings, setSettings, onRawHtml, onInsertMath, onIns
   </div>
 }
 
-function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
+function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEditorReady, searchTarget, onSearchTargetHandled }) {
   const [raw, setRaw] = useState(false)
   const [rawHtml, setRawHtml] = useState(note.content)
   const [equation, setEquation] = useState(null)
@@ -912,6 +943,22 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
       }
     }
   })
+  useEffect(() => {
+    if (!editor) return
+    onEditorReady?.({ noteId: note.id, editor, raw, rawHtml })
+    return () => onEditorReady?.(current => current?.editor === editor ? null : current)
+  }, [editor, note.id, onEditorReady, raw, rawHtml])
+  useEffect(() => {
+    if (!editor || !searchTarget || searchTarget.noteId !== note.id) return
+    if (raw) { setRaw(false); return }
+    const frame = requestAnimationFrame(() => {
+      if (!revealSearchMatch(editor, searchTarget.match)) {
+        window.alert('The search result changed. Please search again.')
+      }
+      onSearchTargetHandled(searchTarget)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [editor, note.id, onSearchTargetHandled, raw, searchTarget])
   useEffect(() => () => clearTimeout(saveTimer.current), [])
   useEffect(() => { if (editor && editor.getHTML() !== note.content) editor.commands.setContent(note.content) }, [editor, note.id])
   useEffect(() => {
@@ -1503,6 +1550,9 @@ export default function App() {
   const [folderFilter, setFolderFilter] = useState(null)
   const [showSettings, setShowSettings] = useState(false)
   const [searchPanel, setSearchPanel] = useState(null)
+  const [activeEditor, setActiveEditor] = useState(null)
+  const [searchTarget, setSearchTarget] = useState(null)
+  const handleSearchTarget = useCallback(target => setSearchTarget(current => current === target ? null : current), [])
   const [collapsed, setCollapsed] = useState(false)
   const [vaultBusy, setVaultBusy] = useState(true)
   const [vaultError, setVaultError] = useState('')
@@ -1794,11 +1844,10 @@ export default function App() {
   }
   useEffect(() => {
     const handleShortcut = event => {
-      if (!(event.ctrlKey || event.metaKey)) return
-      const key = event.key.toLowerCase()
-      if (!['f', 'r'].includes(key)) return
+      const shortcut = searchShortcut(event)
+      if (!shortcut) return
       event.preventDefault()
-      setSearchPanel({ initialScope: event.shiftKey ? 'vault' : 'note', replaceMode: key === 'r' })
+      setSearchPanel(shortcut)
     }
     window.addEventListener('keydown', handleShortcut)
     return () => window.removeEventListener('keydown', handleShortcut)
@@ -1844,9 +1893,17 @@ export default function App() {
     <VaultSidebar vault={vault} notes={notes} folders={folders} resetExpansionKey={vaultLoadVersion} selectedId={selectedId} onSelect={setSelectedId} onNewNote={newNote} onNewFolder={newFolder} onOpenVault={chooseVault} onNewVault={createVault} folderFilter={folderFilter} setFolderFilter={setFolderFilter} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} onRenameFile={renameFile} onRenameFolder={renameFolder} onDeleteFile={deleteFile} onDeleteFolder={deleteFolder} onDeleteVault={deleteVault} onReveal={revealItem} onExport={setExportOpen} settings={settings} setSettings={setSettings} onOpenSettings={() => setShowSettings(true)} />
     <div className="workspace"><header className="topbar"><div className="mobile-title"><Menu size={18} /><b>{selected?.title || 'No note selected'}</b></div><div className="topbar-actions" /></header>{vaultError && vault && <div className="vault-error" role="alert">{vaultError}</div>}
       {vault && tabIds.length > 0 && <TabBar tabs={tabIds.map(id => notes.find(n => n.id === id))} activeId={selected?.id} pinned={Array.isArray(pinnedIds) ? pinnedIds : []} onSelect={setSelectedId} onClose={closeTab} onTogglePin={togglePin} canClose={tabIds.length > 1} onReorder={reorderTabs} onContextMenu={openTabMenu} />}<ContextMenu menu={tabMenu} onClose={() => setTabMenu(null)} />
-      <div className="workspace-body" ref={bodyRef}>{selected ? <NoteEditor key={selected.id} note={selected} settings={settings} setSettings={setSettings} onSave={updateNote} onMetaChange={updateNoteMeta} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div></div>
+      <div className="workspace-body" ref={bodyRef}>{selected ? <NoteEditor key={selected.id} note={selected} settings={settings} setSettings={setSettings} onSave={updateNote} onMetaChange={updateNoteMeta} onEditorReady={setActiveEditor} searchTarget={searchTarget} onSearchTargetHandled={handleSearchTarget} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div></div>
     {showSettings && <SettingsPanel settings={settings} setSettings={setSettings} onClose={() => setShowSettings(false)} />}
-    {searchPanel && <SearchPanel notes={notes} selectedId={selectedId} initialScope={searchPanel.initialScope} replaceMode={searchPanel.replaceMode} onClose={() => setSearchPanel(null)} onSelectNote={id => { setSelectedId(id); setSearchPanel(current => current ? { ...current, initialScope: 'note' } : current) }} onReplace={replaceNotes} />}
+    {searchPanel && <SearchPanel notes={notes} selectedId={selectedId} activeEditor={activeEditor} initialScope={searchPanel.initialScope} replaceMode={searchPanel.replaceMode} onClose={() => setSearchPanel(null)} onSelectMatch={(id, match) => {
+      if (id !== selected?.id && activeEditor?.noteId === selected?.id && !activeEditor.raw && !activeEditor.editor.isDestroyed) {
+        const html = activeEditor.editor.getHTML()
+        if (html !== selected.content) updateNote(html)
+      }
+      setSelectedId(id)
+      setSearchTarget({ noteId: id, match })
+      setSearchPanel(null)
+    }} onSelectNote={id => { setSelectedId(id); setSearchPanel(current => current ? { ...current, initialScope: 'note' } : current) }} onReplace={replaceNotes} />}
     {settings.accentChosen === false && <FirstUsePanel settings={settings} setSettings={setSettings} onOpenVault={chooseVault} onCreateVault={createVault} />}
   </div>
       </div>

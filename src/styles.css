@@ -637,3 +637,8 @@ header.topbar{display:none!important}
 .editor-content li>p{margin:0;line-height:1.5}
 .editor-content li>p+p{margin-top:.5em}
 .editor-content li>ul,.editor-content li>ol{margin:4px 0}
+.search-results button span{min-width:0;overflow-wrap:anywhere}
+.search-result-group{display:flex;flex-direction:column;gap:3px}
+.search-result-group-title{padding:8px 9px 3px;color:var(--p-text);font-size:11px;font-weight:600;overflow-wrap:anywhere}
+.search-results .search-match{background:#ffdf71;color:#302000;font-weight:inherit;border-radius:2px}
+.theme-dark .search-results .search-match{background:#6e5a10;color:#fff4c2}
