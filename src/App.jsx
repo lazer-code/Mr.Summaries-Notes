@@ -1406,7 +1406,7 @@ function MarkdownConversionDialog({ onClose }) {
       if (!path) return
       setSource(null)
       markdownOutputName(path)
-      setSource({ name: path.split(/[\\/]/).pop(), content: await readTextFile(path) })
+      setSource({ name: path.split(/[\\/]/).pop(), path, content: await readTextFile(path) })
     } catch (error) { setStatus(`Could not open Markdown file: ${errorMessage(error, 'File read failed.')}`) }
   }
   const chooseBrowser = async event => {
@@ -1426,15 +1426,15 @@ function MarkdownConversionDialog({ onClose }) {
     setStatus('')
     try {
       const name = markdownOutputName(source.name)
-      const html = markdownToHtml(source.content, source.name)
       if (isTauriRuntime()) {
         const { save: saveFile, writeTextFile } = await nativeApis()
         const path = await saveFile({ defaultPath: name, filters: [{ name: 'HTML', extensions: ['html', 'htm'] }] })
         if (!path) return
         requireHtmlPath(path)
-        await writeTextFile(path, html)
+        await writeTextFile(path, markdownToHtml(source.content, source.name, undefined, { sourcePath: source.path, outputPath: path }))
         setStatus('HTML file saved.')
       } else if (window.showSaveFilePicker) {
+        const html = markdownToHtml(source.content, source.name)
         const handle = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'HTML', accept: { 'text/html': ['.html', '.htm'] } }] })
         requireHtmlPath(handle.name)
         const writable = await handle.createWritable()
@@ -1442,6 +1442,7 @@ function MarkdownConversionDialog({ onClose }) {
         await writable.close()
         setStatus('HTML file saved.')
       } else {
+        const html = markdownToHtml(source.content, source.name)
         const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
         const link = document.createElement('a')
         link.href = url
