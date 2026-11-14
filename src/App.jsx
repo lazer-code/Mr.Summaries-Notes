@@ -10,6 +10,8 @@ import { copyMedia, pasteClipboard } from './mediaClipboard'
 import { documentLineSpacing, LineSpacing } from './lineSpacing'
 import { imageAspectRatio, imageWidthAttribute, mediaAlignmentAttribute, mediaViewWidth, mediaWidth, normalizePastedImages, resizeMediaDimensions } from './mediaSizing'
 import { findDocumentMatches, revealSearchMatch, searchShortcut } from './searchMatches'
+import { trackHeading } from './tocTracking'
+import { markdownOutputName, markdownToHtml, requireHtmlPath } from './markdownConversion'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -1139,6 +1141,8 @@ function MetaSwitch({ label, options, value, onChange }) {
 export function TocPanel({ editor, direction, open, setOpen, side, setSide }) {
   const [top, setTop] = useState(() => Number(localStorage.getItem('uninotes-toc-top')) || 100)
   const [holding, setHolding] = useState(false)
+  const [activeHeading, setActiveHeading] = useState(null)
+  const panelRef = useRef(null)
   const dragged = useRef(false)
   const startDrag = event => {
     if (event.button !== 0 || event.target.closest('.toc-head button')) return
@@ -1187,8 +1191,23 @@ export function TocPanel({ editor, direction, open, setOpen, side, setSide }) {
     })
     return list
   }, [doc])
+  useEffect(() => {
+    const workspace = editor.view.dom.closest('.workspace-body')
+    if (!workspace) return
+    return trackHeading(editor, workspace, headings, setActiveHeading)
+  }, [editor, headings])
+  useEffect(() => {
+    const panel = panelRef.current
+    const button = panel?.querySelector('[aria-current="location"]')
+    if (!button) return
+    const bounds = panel.getBoundingClientRect()
+    const item = button.getBoundingClientRect()
+    if (item.top < bounds.top) panel.scrollTop -= bounds.top - item.top
+    else if (item.bottom > bounds.bottom) panel.scrollTop += item.bottom - bounds.bottom
+  }, [activeHeading, open])
   const toggle = () => setOpen(value => { localStorage.setItem('uninotes-toc-open', value ? '0' : '1'); return !value })
   const jump = pos => {
+    setActiveHeading(pos)
     const dom = editor.view.nodeDOM(pos)
     if (dom instanceof Element) dom.scrollIntoView({ behavior: 'smooth', block: 'start' })
     const id = Date.now()
@@ -1197,9 +1216,9 @@ export function TocPanel({ editor, direction, open, setOpen, side, setSide }) {
     editor.chain().setTextSelection(pos + 1).run()
   }
   if (!open) return <div className="toc-dock collapsed"><button className={`toc-toggle side-${side}`} onClick={toggle} aria-label="Show table of contents" title="Show table of contents" style={{ top }}><ListTree size={16} /></button></div>
-  return <div className="toc-dock"><nav className={`toc-panel side-${side}${holding ? ' dragging' : ''}`} aria-label="Table of contents" dir={direction} style={{ top }} onClickCapture={e => { if (dragged.current) { e.preventDefault(); e.stopPropagation() } }}>
+  return <div className="toc-dock"><nav ref={panelRef} className={`toc-panel side-${side}${holding ? ' dragging' : ''}`} aria-label="Table of contents" dir={direction} style={{ top }} onClickCapture={e => { if (dragged.current) { e.preventDefault(); e.stopPropagation() } }}>
     <div className="toc-head" title="Press and hold, then drag up or down to move" onPointerDown={startDrag}><strong>Contents</strong><span><button onClick={flip} aria-label={side === 'left' ? 'Move contents to right' : 'Move contents to left'} title={side === 'left' ? 'Move to right' : 'Move to left'}><ArrowLeftRight size={14} /></button><button onClick={toggle} aria-label="Hide table of contents"><X size={14} /></button></span></div>
-    {headings.length === 0 ? <p className="toc-empty">Add headings to build a table of contents.</p> : <ul>{headings.map(h => <li key={h.pos} className={`lvl-${h.level}`} style={{ paddingInlineStart: (h.level - 1) * 12 }}><button onClick={() => jump(h.pos)} title={h.text}><span className="toc-num">{h.number.slice(0, -1).split('.').pop() + '.'}</span>{h.text}</button></li>)}</ul>}
+    {headings.length === 0 ? <p className="toc-empty">Add headings to build a table of contents.</p> : <ul>{headings.map(h => <li key={h.pos} className={`lvl-${h.level}`} style={{ paddingInlineStart: (h.level - 1) * 12 }}><button onClick={() => jump(h.pos)} title={h.text} aria-current={h.pos === activeHeading ? 'location' : undefined}><span className="toc-num">{h.number.slice(0, -1).split('.').pop() + '.'}</span>{h.text}</button></li>)}</ul>}
   </nav></div>
 }
 
@@ -1369,6 +1388,86 @@ function ExportDialog({ note, settings, onClose: onCloseNow }) {
   </div>
 }
 
+function MarkdownConversionDialog({ onClose }) {
+  const [source, setSource] = useState(null)
+  const [status, setStatus] = useState('')
+  const [busy, setBusy] = useState(false)
+  const inputRef = useRef(null)
+  useEffect(() => {
+    const close = event => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [onClose])
+  const chooseNative = async () => {
+    setStatus('')
+    try {
+      const { open, readTextFile } = await nativeApis()
+      const path = await open({ multiple: false, filters: [{ name: 'Markdown', extensions: ['md'] }] })
+      if (!path) return
+      setSource(null)
+      markdownOutputName(path)
+      setSource({ name: path.split(/[\\/]/).pop(), content: await readTextFile(path) })
+    } catch (error) { setStatus(`Could not open Markdown file: ${errorMessage(error, 'File read failed.')}`) }
+  }
+  const chooseBrowser = async event => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setStatus('')
+    setSource(null)
+    try {
+      markdownOutputName(file.name)
+      setSource({ name: file.name, content: await file.text() })
+    } catch (error) { setStatus(`Could not open Markdown file: ${errorMessage(error, 'File read failed.')}`) }
+  }
+  const save = async () => {
+    if (!source) return
+    setBusy(true)
+    setStatus('')
+    try {
+      const name = markdownOutputName(source.name)
+      const html = markdownToHtml(source.content, source.name)
+      if (isTauriRuntime()) {
+        const { save: saveFile, writeTextFile } = await nativeApis()
+        const path = await saveFile({ defaultPath: name, filters: [{ name: 'HTML', extensions: ['html', 'htm'] }] })
+        if (!path) return
+        requireHtmlPath(path)
+        await writeTextFile(path, html)
+        setStatus('HTML file saved.')
+      } else if (window.showSaveFilePicker) {
+        const handle = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'HTML', accept: { 'text/html': ['.html', '.htm'] } }] })
+        requireHtmlPath(handle.name)
+        const writable = await handle.createWritable()
+        await writable.write(html)
+        await writable.close()
+        setStatus('HTML file saved.')
+      } else {
+        const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
+        const link = document.createElement('a')
+        link.href = url
+        link.download = name
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(url), 60000)
+        setStatus('HTML file downloaded.')
+      }
+    } catch (error) {
+      if (error?.name !== 'AbortError') setStatus(`Conversion failed: ${errorMessage(error, 'Could not save HTML.')}`)
+    } finally { setBusy(false) }
+  }
+  return <div className="export-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="export-dialog markdown-conversion" role="dialog" aria-modal="true" aria-labelledby="markdown-conversion-title">
+      <header><b id="markdown-conversion-title">Convert Markdown to HTML</b><IconButton label="Close" onClick={onClose}><X size={16} /></IconButton></header>
+      <div className="markdown-conversion-body">
+        <p>Choose a Markdown file, then save the converted HTML separately. Unsafe embedded HTML is removed.</p>
+        <input ref={inputRef} type="file" accept=".md,text/markdown" hidden onChange={chooseBrowser} />
+        <button className="empty-action" disabled={busy} onClick={() => isTauriRuntime() ? chooseNative() : inputRef.current?.click()}><FolderOpen size={14} />Choose Markdown file</button>
+        <span>{source?.name || 'No file selected'}</span>
+      </div>
+      <footer><span className="export-status" role="status">{status}</span><button className="empty-action" onClick={onClose}>Close</button><button className="empty-action" disabled={!source || busy} onClick={save}><Download size={14} />Save HTML</button></footer>
+    </section>
+  </div>
+}
+
 function TabBar({ tabs, activeId, pinned, onSelect, onClose, onTogglePin, canClose, onReorder, onContextMenu }) {
   const moved = useRef(false)
   const [overId, setOverId] = useState(null)
@@ -1408,7 +1507,7 @@ function TabBar({ tabs, activeId, pinned, onSelect, onClose, onTogglePin, canClo
     })}
   </div>
 }
-function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, onSelect, onNewNote, onNewFolder, onOpenVault, onNewVault, folderFilter, setFolderFilter, collapsed, onToggle, onRenameFile, onRenameFolder, onDeleteFile, onDeleteFolder, onDeleteVault, onReveal, onExport, settings, setSettings, onOpenSettings }) {
+function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, onSelect, onNewNote, onNewFolder, onOpenVault, onNewVault, onConvertMarkdown, folderFilter, setFolderFilter, collapsed, onToggle, onRenameFile, onRenameFolder, onDeleteFile, onDeleteFolder, onDeleteVault, onReveal, onExport, settings, setSettings, onOpenSettings }) {
   const [contextMenu, setContextMenu] = useState(null)
   const [expandedFolders, setExpandedFolders] = useState(() => new Set())
   const folderTree = useMemo(() => folderTreeFromPaths(folders), [folders])
@@ -1458,6 +1557,7 @@ function VaultSidebar({ vault, notes, folders, resetExpansionKey, selectedId, on
       { label: 'Open vault', icon: Folder, action: onOpenVault },
       { label: 'New note', icon: FilePlus2, action: onNewNote },
       { label: 'New folder', icon: FolderPlus, action: () => createFolder(folderName || '') },
+      { label: 'Convert Markdown to HTML', icon: File, action: onConvertMarkdown },
     ]
     if (vault && !noteId && !folderName) items.splice(3, 0, { label: 'Close vault', icon: X, action: onDeleteVault }, { label: 'Reveal vault in file explorer', icon: FolderOpen, action: () => onReveal({ type: 'vault' }) })
     setContextMenu({ x: Math.min(event.clientX, window.innerWidth - 230), y: Math.min(event.clientY, window.innerHeight - 170), title: 'Explorer', items })
@@ -1560,6 +1660,7 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [vaultBusy, setVaultBusy] = useState(true)
   const [vaultError, setVaultError] = useState('')
+  const [convertingMarkdown, setConvertingMarkdown] = useState(false)
   const folderHandles = useRef(new Map())
   const vaultHandleRef = useRef(null)
   const selected = vault ? notes.find(n => n.id === selectedId) || notes[0] : null
@@ -1894,11 +1995,12 @@ export default function App() {
   return <div className={`app-root ${settings.dark ? 'theme-dark' : 'theme-light'}`}>
   <div className={`app-shell density-${settings.density} ${settings.dark ? 'theme-dark' : 'theme-light'}`}>
     {exportOpen && notes.find(n => n.id === exportOpen) && <ExportDialog note={notes.find(n => n.id === exportOpen)} settings={settings} onClose={() => setExportOpen(null)} />}
-    <VaultSidebar vault={vault} notes={notes} folders={folders} resetExpansionKey={vaultLoadVersion} selectedId={selectedId} onSelect={setSelectedId} onNewNote={newNote} onNewFolder={newFolder} onOpenVault={chooseVault} onNewVault={createVault} folderFilter={folderFilter} setFolderFilter={setFolderFilter} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} onRenameFile={renameFile} onRenameFolder={renameFolder} onDeleteFile={deleteFile} onDeleteFolder={deleteFolder} onDeleteVault={deleteVault} onReveal={revealItem} onExport={setExportOpen} settings={settings} setSettings={setSettings} onOpenSettings={() => setShowSettings(true)} />
+    <VaultSidebar vault={vault} notes={notes} folders={folders} resetExpansionKey={vaultLoadVersion} selectedId={selectedId} onSelect={setSelectedId} onNewNote={newNote} onNewFolder={newFolder} onOpenVault={chooseVault} onNewVault={createVault} onConvertMarkdown={() => setConvertingMarkdown(true)} folderFilter={folderFilter} setFolderFilter={setFolderFilter} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} onRenameFile={renameFile} onRenameFolder={renameFolder} onDeleteFile={deleteFile} onDeleteFolder={deleteFolder} onDeleteVault={deleteVault} onReveal={revealItem} onExport={setExportOpen} settings={settings} setSettings={setSettings} onOpenSettings={() => setShowSettings(true)} />
     <div className="workspace"><header className="topbar"><div className="mobile-title"><Menu size={18} /><b>{selected?.title || 'No note selected'}</b></div><div className="topbar-actions" /></header>{vaultError && vault && <div className="vault-error" role="alert">{vaultError}</div>}
       {vault && tabIds.length > 0 && <TabBar tabs={tabIds.map(id => notes.find(n => n.id === id))} activeId={selected?.id} pinned={Array.isArray(pinnedIds) ? pinnedIds : []} onSelect={setSelectedId} onClose={closeTab} onTogglePin={togglePin} canClose={tabIds.length > 1} onReorder={reorderTabs} onContextMenu={openTabMenu} />}<ContextMenu menu={tabMenu} onClose={() => setTabMenu(null)} />
       <div className="workspace-body" ref={bodyRef}>{selected ? <NoteEditor key={selected.id} note={selected} settings={settings} setSettings={setSettings} onSave={updateNote} onMetaChange={updateNoteMeta} onEditorReady={setActiveEditor} searchTarget={searchTarget} onSearchTargetHandled={handleSearchTarget} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div></div>
     {showSettings && <SettingsPanel settings={settings} setSettings={setSettings} onClose={() => setShowSettings(false)} />}
+    {convertingMarkdown && <MarkdownConversionDialog onClose={() => setConvertingMarkdown(false)} />}
     {searchPanel && <SearchPanel notes={notes} selectedId={selectedId} activeEditor={activeEditor} initialScope={searchPanel.initialScope} replaceMode={searchPanel.replaceMode} onClose={() => setSearchPanel(null)} onSelectMatch={(id, match) => {
       if (id !== selected?.id && activeEditor?.noteId === selected?.id && !activeEditor.raw && !activeEditor.editor.isDestroyed) {
         const html = activeEditor.editor.getHTML()

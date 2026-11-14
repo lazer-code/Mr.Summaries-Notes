@@ -5,6 +5,7 @@ Mr.Summaries Notes is an offline-first React/Vite notes editor. The browser buil
 Right-click an image or video to copy or cut it, and right-click in the editor to paste. Clipboard access may require permission; keyboard clipboard shortcuts remain available.
 Use the **Line spacing** icon in the toolbar for the whole note, or select text and use the selection menu to adjust the selected paragraphs. Choose **Original size** from an image's right-click menu to restore its intrinsic size.
 Press **Ctrl+F** to find in the current note or **Ctrl+Shift+F** to search all notes; select a result to jump to it. Use **Ctrl+H** or **Ctrl+Shift+H** to replace in the current note or all notes.
+Use the vault menu's **Convert Markdown to HTML** option to choose a `.md` file and save a separate HTML file. Unsafe embedded HTML is removed. Browsers without a save-file picker download the result instead.
 
 ## Web development
 
