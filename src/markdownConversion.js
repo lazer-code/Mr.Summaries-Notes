@@ -10,6 +10,10 @@ function renderMath(source, displayMode) {
     .replace(/<annotation\b[^>]*>[\s\S]*?<\/annotation>/g, '')
 }
 
+function renderEquationBlock(source) {
+  return `<div class="math-node math-block" data-math-block="${escapeHtml(source)}">${renderMath(source, true)}</div>\n`
+}
+
 const mathExtensions = [
   {
     name: 'mathBlock',
@@ -19,7 +23,7 @@ const mathExtensions = [
       const match = /^ {0,3}\$\$[ \t]*\n?([\s\S]+?)\n?[ \t]*\$\$[ \t]*(?:\n|$)/.exec(src)
       if (match) return { type: 'mathBlock', raw: match[0], text: match[1].trim() }
     },
-    renderer: token => `<div class="math-display">${renderMath(token.text, true)}</div>\n`
+    renderer: token => renderEquationBlock(token.text)
   },
   {
     name: 'mathInline',
@@ -31,7 +35,7 @@ const mathExtensions = [
       const match = /^\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\d)/.exec(src)
       if (match) return { type: 'mathInline', raw: match[0], text: match[1], display: false }
     },
-    renderer: token => renderMath(token.text, token.display)
+    renderer: token => token.display ? renderEquationBlock(token.text) : renderMath(token.text, false)
   }
 ]
 
@@ -93,6 +97,23 @@ function createParser() {
   const parser = new Marked({ extensions: mathExtensions })
   parser.use({
     renderer: {
+      paragraph({ tokens }) {
+        if (!tokens.some(token => token.type === 'mathInline' && token.display)) return false
+        let result = ''
+        let inline = []
+        const flush = () => {
+          if (inline.length) result += `<p>${this.parser.parseInline(inline)}</p>\n`
+          inline = []
+        }
+        for (const token of tokens) {
+          if (token.type === 'mathInline' && token.display) {
+            flush()
+            result += renderEquationBlock(token.text)
+          } else inline.push(token)
+        }
+        flush()
+        return result
+      },
       image({ href, title, text }) {
         const caption = title ? ` title="${escapeHtml(title)}"` : ''
         const alt = escapeHtml(text || '')
@@ -124,7 +145,7 @@ export function markdownToHtml(markdown, path, sanitize = defaultSanitize, { sou
   const name = markdownOutputName(path).slice(0, -5)
   const title = name.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]))
   const content = rewriteMediaSources(sanitize(createParser().parse(markdown)), sourcePath, outputPath)
-  return `<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>img,video{max-width:100%;height:auto}.math-display{overflow-x:auto;text-align:center}</style></head>\n<body>\n${content}</body>\n</html>\n`
+  return `<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>img,video{max-width:100%;height:auto}.math-node.math-block{display:block;width:100%;margin:1.4rem 0;overflow-x:auto;text-align:center;direction:ltr}</style></head>\n<body>\n${content}</body>\n</html>\n`
 }
 
 export function requireHtmlPath(path) {

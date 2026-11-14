@@ -7,6 +7,8 @@ Use the **Line spacing** icon in the toolbar for the whole note, or select text 
 Press **Ctrl+F** to find in the current note or **Ctrl+Shift+F** to search all notes; select a result to jump to it. Use **Ctrl+H** or **Ctrl+Shift+H** to replace in the current note or all notes.
 Use the vault menu's **Convert Markdown to HTML** option to choose a `.md` file and save a separate HTML file. Unsafe embedded HTML is removed. Browsers without a save-file picker download the result instead.
 
+External changes to vault files are refreshed automatically. If a note has unsaved edits, those edits are preserved and a warning offers to discard them and reload the file; saving that note is paused until the conflict is resolved. The desktop app watches the vault and also checks periodically; the browser checks periodically.
+
 ## Web development
 
 ```powershell
