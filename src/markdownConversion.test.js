@@ -40,6 +40,17 @@ test('inline and display LaTeX math render as MathML', () => {
   assert.match(html, /cost \$5 or \$6/)
 })
 
+test('display equations become standalone editable equation blocks, including within a paragraph', () => {
+  const html = markdownToHtml(
+    'Before $x$ and $$a < b$$ after.\n\n$$\n\\frac{a}{b}\n$$\n\nEnd.',
+    'equations.md',
+    value => value
+  )
+  assert.match(html, /<p>Before <span class="katex">[\s\S]*?<\/span> and <\/p>\s*<div class="math-node math-block" data-math-block="a &lt; b">[\s\S]*?<\/div>\s*<p> after\.<\/p>/)
+  assert.match(html, /<div class="math-node math-block" data-math-block="\\frac\{a\}\{b\}">[\s\S]*?<math[^>]*display="block"[\s\S]*?<\/div>\s*<p>End\.<\/p>/)
+  assert.doesNotMatch(html, /<p>(?:(?!<\/p>)[\s\S])*<div class="math-node math-block"/)
+})
+
 test('images and videos are rendered and keep alt text and controls', () => {
   const html = markdownToHtml('![A cat](cat.png "Cat")\n\n![Demo clip](clips/demo.mp4)', 'm.md', v => v)
   assert.match(html, /<img[^>]*src="cat.png"[^>]*alt="A cat"/)

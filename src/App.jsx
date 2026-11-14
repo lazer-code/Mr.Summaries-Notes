@@ -12,6 +12,7 @@ import { imageAspectRatio, imageWidthAttribute, mediaAlignmentAttribute, mediaVi
 import { findDocumentMatches, revealSearchMatch, searchShortcut } from './searchMatches'
 import { trackHeading } from './tocTracking'
 import { markdownOutputName, markdownToHtml, requireHtmlPath } from './markdownConversion'
+import { createSerialQueue, reconcileVaultNotes, saveTrackedNote } from './vaultSync'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -370,6 +371,7 @@ async function scanVault(directoryHandle, onFolder) {
           content: parsed.content,
           defaultAlign: parsed.defaultAlign,
           defaultDirection: parsed.defaultDirection,
+          _diskSource: source,
           updated: 'Saved'
         })
       }
@@ -403,6 +405,7 @@ async function scanVault(directoryHandle, onFolder) {
         content: parsed.content,
         defaultAlign: parsed.defaultAlign,
         defaultDirection: parsed.defaultDirection,
+        _diskSource: source,
         updated: 'Saved'
       })
     }
@@ -414,25 +417,26 @@ async function scanVault(directoryHandle, onFolder) {
 async function writeNoteFile(note, patch = {}) {
   const next = { ...note, ...patch }
   if (!next.parentHandle || !next.fileName) throw new Error('This note is not attached to a local file.')
-  if (next.parentHandle.kind === 'native-directory') {
-    const { join, writeTextFile } = await nativeApis()
-    const path = next.fileHandle?.path || await join(next.parentHandle.path, next.fileName)
-    const title = next.title || 'Untitled note'
-    const align = next.defaultAlign || 'left'
-    const direction = next.defaultDirection || 'ltr'
-    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title.replace(/[&<>"]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[value]))}</title></head><body data-default-align="${align}" dir="${direction}" style="text-align:${align};direction:${direction}">${next.content || '<p></p>'}</body></html>`
-    await writeTextFile(path, html)
-    return { ...next, fileHandle: nativeFile(path, next.fileName, next.parentHandle) }
-  }
-  const fileHandle = next.fileHandle || await next.parentHandle.getFileHandle(next.fileName, { create: true })
-  const writable = await fileHandle.createWritable()
   const title = next.title || 'Untitled note'
   const align = next.defaultAlign || 'left'
   const direction = next.defaultDirection || 'ltr'
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title.replace(/[&<>"]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[value]))}</title></head><body data-default-align="${align}" dir="${direction}" style="text-align:${align};direction:${direction}">${next.content || '<p></p>'}</body></html>`
+  if (next.parentHandle.kind === 'native-directory') {
+    const { join, writeTextFile } = await nativeApis()
+    const path = next.fileHandle?.path || await join(next.parentHandle.path, next.fileName)
+    await writeTextFile(path, html)
+    return { ...next, fileHandle: nativeFile(path, next.fileName, next.parentHandle), _diskSource: html }
+  }
+  const fileHandle = next.fileHandle || await next.parentHandle.getFileHandle(next.fileName, { create: true })
+  const writable = await fileHandle.createWritable()
   await writable.write(html)
   await writable.close()
-  return { ...next, fileHandle }
+  return { ...next, fileHandle, _diskSource: html }
+}
+
+async function readNoteSource(note) {
+  if (note.fileHandle?.kind === 'native-file') return (await nativeApis()).readTextFile(note.fileHandle.path)
+  return (await note.fileHandle.getFile()).text()
 }
 
 async function renameNoteFile(note, nextTitle) {
@@ -815,7 +819,7 @@ function Toolbar({ editor, settings, setSettings, onRawHtml, onInsertMath, onIns
   </div>
 }
 
-function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEditorReady, searchTarget, onSearchTargetHandled }) {
+function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, onSave, onMetaChange, onEditorReady, searchTarget, onSearchTargetHandled }) {
   const [raw, setRaw] = useState(false)
   const [rawHtml, setRawHtml] = useState(note.content)
   const [equation, setEquation] = useState(null)
@@ -824,14 +828,13 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
   const [tocSide, setTocSide] = useState(() => localStorage.getItem('uninotes-toc-side') === 'left' ? 'left' : 'right')
   const saveTimer = useRef()
   const equationRef = useRef(null)
+  const equationEditingRef = useRef(onEquationEditing)
+  equationEditingRef.current = onEquationEditing
+  useEffect(() => () => equationEditingRef.current(false), [])
   useEffect(() => { equationRef.current = equation }, [equation])
-  const openEquation = (position, node, isNew = false) => setEquation({
-    position,
-    latex: node.attrs.latex,
-    originalLatex: node.attrs.latex,
-    display: node.attrs.display,
-    isNew
-  })
+  const openEquation = (position, node, isNew = false) => {
+    setEquation({ position, latex: node.attrs.latex, originalLatex: node.attrs.latex, display: node.attrs.display, isNew })
+  }
   const removeIfEmpty = current => {
     if (!current || !editor || current.latex.trim()) return false
     const node = editor.state.doc.nodeAt(current.position)
@@ -842,10 +845,11 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
   const closeEquation = () => {
     removeIfEmpty(equation)
     setEquation(null)
+    onEquationEditing(false)
   }
   const applyEquation = () => {
     if (!equation || !editor) return
-    if (removeIfEmpty(equation)) { setEquation(null); return }
+    if (removeIfEmpty(equation)) { setEquation(null); onEquationEditing(false); return }
     editor.commands.command(({ tr }) => {
       const node = tr.doc.nodeAt(equation.position)
       if (!node || node.type.name !== 'math') return false
@@ -853,6 +857,7 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
       return true
     })
     setEquation(null)
+    onEquationEditing(false)
   }
   const insertMath = display => {
     if (!editor) return
@@ -939,6 +944,7 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
     },
     onUpdate({ editor: e }) {
       clearTimeout(saveTimer.current)
+      onDraft(e.getHTML())
       saveTimer.current = setTimeout(() => onSave(e.getHTML()), 700)
       if (!equationRef.current) {
         const selection = e.state.selection
@@ -964,7 +970,7 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
     return () => cancelAnimationFrame(frame)
   }, [editor, note.id, onSearchTargetHandled, raw, searchTarget])
   useEffect(() => () => clearTimeout(saveTimer.current), [])
-  useEffect(() => { if (editor && editor.getHTML() !== note.content) editor.commands.setContent(note.content) }, [editor, note.id])
+  useEffect(() => { if (editor && editor.getHTML() !== note.content) editor.commands.setContent(note.content, { emitUpdate: false }) }, [editor, note.id])
   useEffect(() => {
     if (!editor) return
     const element = editor.view.dom
@@ -1000,9 +1006,9 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
     if (!raw && editor && rawHtml !== editor.getHTML()) editor.commands.setContent(rawHtml)
   }, [raw, editor])
   useEffect(() => {
-    const handler = e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (editor) onSave(editor.getHTML()) } }
+    const handler = e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (editor) onSave(raw ? rawHtml : editor.getHTML()) } }
     window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler)
-  }, [editor, onSave])
+  }, [editor, onSave, raw, rawHtml])
   const focusTarget = target => {
     if (!editor || !target) return
     try {
@@ -1123,13 +1129,13 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
           if (!['Equation', 'Graph'].includes(menu.title)) menu.items.push({ label: 'Paste', icon: ClipboardPaste, action: () => clipboardAction(() => pasteClipboard(editor)) })
           setContextMenu(menu)
         }}>
-          {raw ? <textarea className="raw-editor" value={rawHtml} onChange={e => { setRawHtml(e.target.value); onSave(e.target.value) }} /> : <><EditorContent editor={editor} />{editor && <SelectionMenu editor={editor} settings={settings} setSettings={setSettings} />}</>}
+          {raw ? <textarea className="raw-editor" value={rawHtml} onChange={e => { setRawHtml(e.target.value); onDraft(e.target.value); onSave(e.target.value) }} /> : <><EditorContent editor={editor} />{editor && <SelectionMenu editor={editor} settings={settings} setSettings={setSettings} />}</>}
         </div>
         {editor && !raw && <TocPanel editor={editor} direction={note.defaultDirection || 'ltr'} open={tocOpen} setOpen={setTocOpen} side={tocSide} setSide={setTocSide} />}
       </div>
     </div>
     <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
-    {equation && <EquationDock equation={equation} onChange={latex => setEquation(current => current ? { ...current, latex } : current)} onApply={applyEquation} onClose={closeEquation} />}
+    {equation && <EquationDock equation={equation} onChange={latex => { onEquationEditing(true); setEquation(current => current ? { ...current, latex } : current) }} onApply={applyEquation} onClose={closeEquation} />}
   </main>
 }
 
@@ -1639,6 +1645,8 @@ export default function App() {
       const win = getCurrentWindow()
       win.onCloseRequested(async event => {
         event.preventDefault()
+        if (notesRef.current.some(note => note._dirty || note._editing || note._conflict) &&
+          !window.confirm('There are unsaved edits. Close and discard them?')) return
         document.documentElement.classList.add('app-closing')
         await new Promise(resolve => setTimeout(resolve, 260))
         await win.destroy()
@@ -1647,7 +1655,13 @@ export default function App() {
     return () => unlisten?.()
   }, [])
   const [vault, setVault] = useLocalState('uninotes-vault', null)
-  const [notes, setNotes] = useState([])
+  const [notes, setNotesState] = useState([])
+  const notesRef = useRef(notes)
+  const setNotes = update => {
+    const next = typeof update === 'function' ? update(notesRef.current) : update
+    notesRef.current = next
+    setNotesState(next)
+  }
   const [folders, setFolders] = useState([])
   const [vaultLoadVersion, setVaultLoadVersion] = useState(0)
   const [settings, setSettings] = useLocalState('uninotes-settings', defaultSettings)
@@ -1664,6 +1678,17 @@ export default function App() {
   const [convertingMarkdown, setConvertingMarkdown] = useState(false)
   const folderHandles = useRef(new Map())
   const vaultHandleRef = useRef(null)
+  const runVault = useRef(createSerialQueue()).current
+  const draftTimers = useRef(new Map())
+  useEffect(() => {
+    const warn = event => {
+      if (!notesRef.current.some(note => note._dirty || note._editing || note._conflict)) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [])
   const selected = vault ? notes.find(n => n.id === selectedId) || notes[0] : null
   const bodyRef = useRef(null)
   useEffect(() => { if (bodyRef.current) bodyRef.current.scrollTop = 0 }, [selected?.id])
@@ -1731,9 +1756,14 @@ export default function App() {
     if (selected?.id === id) setSelectedId(tabIds[index + 1] || tabIds[index - 1])
   }
   const refreshVault = async handle => {
+    const previous = vaultHandleRef.current
+    const handles = new Map()
+    const scanned = await scanVault(handle, (path, entry) => handles.set(path, entry))
+    if (previous && previous !== handle && notesRef.current.some(note => note._dirty || note._editing || note._conflict)) {
+      throw new Error('Resolve or save your pending edits before opening another vault.')
+    }
     vaultHandleRef.current = handle
-    folderHandles.current = new Map()
-    const scanned = await scanVault(handle, (path, entry) => folderHandles.current.set(path, entry))
+    folderHandles.current = handles
     setVaultLoadVersion(version => version + 1)
     setNotes(scanned.notes)
     setFolders(scanned.folders)
@@ -1766,25 +1796,116 @@ export default function App() {
     })()
     return () => { active = false }
   }, [])
+  const scanCurrentVault = async handle => {
+    const handles = new Map()
+    const result = await scanVault(handle, (path, entry) => handles.set(path, entry))
+    if (handle !== vaultHandleRef.current) return
+    folderHandles.current = handles
+    setFolders(result.folders)
+    setNotes(all => reconcileVaultNotes(all, result.notes))
+  }
+  const saveInsideQueue = (id, handle) => saveTrackedNote({
+    id,
+    isCurrent: () => handle === vaultHandleRef.current,
+    getNotes: () => notesRef.current,
+    setNotes,
+    read: readNoteSource,
+    write: writeNoteFile,
+    refresh: () => scanCurrentVault(handle)
+  })
+  const queueSave = id => {
+    const handle = vaultHandleRef.current
+    runVault(() => saveInsideQueue(id, handle)).then(saved => {
+      const current = notesRef.current.find(note => note.id === id)
+      if (saved && handle === vaultHandleRef.current && current?._dirty && !current._conflict && !draftTimers.current.has(id)) queueSave(id)
+    }).catch(error => {
+      setVaultError(`Could not save the note: ${errorMessage(error, 'File save failed.')}`)
+    })
+  }
+  const stageNote = (id, patch) => {
+    if (!id) return
+    setNotes(all => all.map(note => note.id === id ? { ...note, ...patch, _dirty: true, _version: (note._version || 0) + 1, updated: 'Saving' } : note))
+    clearTimeout(draftTimers.current.get(id))
+    draftTimers.current.set(id, setTimeout(() => { draftTimers.current.delete(id); queueSave(id) }, 700))
+  }
   const updateNote = html => {
     if (!selected) return
-    const next = { ...selected, content: html, updated: 'Saving' }
-    setNotes(all => all.map(n => n.id === selected.id ? next : n))
-    writeNoteFile(next).then(saved => setNotes(all => all.map(n => n.id === saved.id ? { ...saved, updated: 'Saved' } : n))).catch(error => setVaultError(`Could not save “${selected.title}”: ${error.message}`))
+    const current = notesRef.current.find(note => note.id === selected.id)
+    if (!current) return
+    if (current.content !== html) stageNote(current.id, { content: html })
+    clearTimeout(draftTimers.current.get(current.id))
+    draftTimers.current.delete(current.id)
+    queueSave(current.id)
   }
   const updateNoteMeta = patch => {
     if (!selected) return
     const { rename, ...changes } = patch
-    const operation = rename && changes.title && selected.fileName !== noteFileName(changes.title)
-      ? renameNoteFile(selected, changes.title)
-      : Promise.resolve({ ...selected, ...changes })
-    operation.then(next => {
-      const saving = { ...next, ...changes, updated: 'Saving' }
-      setNotes(all => all.map(n => n.id === selected.id ? saving : n))
-      if (saving.id !== selected.id) setSelectedId(saving.id)
-      return writeNoteFile(saving)
-    }).then(saved => setNotes(all => all.map(n => n.id === saved.id || n.id === selected.id ? { ...saved, updated: 'Saved' } : n))).catch(error => setVaultError(`Could not save “${selected.title}”: ${error.message}`))
+    if (rename) {
+      renameFile(selected.id, changes.title, true)
+      return
+    }
+    stageNote(selected.id, changes)
   }
+  const reloadConflict = id => {
+    const handle = vaultHandleRef.current
+    const version = notesRef.current.find(note => note.id === id)?._version
+    runVault(async () => {
+      if (handle !== vaultHandleRef.current) return
+      const handles = new Map()
+      const result = await scanVault(handle, (path, entry) => handles.set(path, entry))
+      if (handle !== vaultHandleRef.current) return
+      const current = notesRef.current.find(note => note.id === id)
+      if (!current?._conflict) return
+      if (current._version !== version) throw new Error('The draft changed while reloading. Review it and try again.')
+      const fresh = result.notes.find(note => note.id === id)
+      clearTimeout(draftTimers.current.get(id))
+      draftTimers.current.delete(id)
+      folderHandles.current = handles
+      setFolders(result.folders)
+      setNotes(all => fresh
+        ? all.map(note => note.id === id ? { ...fresh, _reloadVersion: (note._reloadVersion || 0) + 1 } : note)
+        : all.filter(note => note.id !== id))
+      if (!fresh) setSelectedId(currentId => currentId === id ? '' : currentId)
+    }).catch(error => setVaultError(`Could not reload the note: ${errorMessage(error, 'Reload failed.')}`))
+  }
+  useEffect(() => {
+    const handle = vaultHandleRef.current
+    if (!vault || !handle) return
+    let active = true
+    let timer
+    let interval
+    let unwatch
+    const schedule = () => {
+      if (!active) return
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        runVault(async () => {
+          if (active && handle === vaultHandleRef.current) await scanCurrentVault(handle)
+        }).catch(error => {
+          if (active) setVaultError(`Could not refresh the vault: ${errorMessage(error, 'File scan failed.')}`)
+        })
+      }, 300)
+    }
+    if (handle.kind === 'native-directory') {
+      interval = setInterval(schedule, 5000)
+      nativeApis().then(({ watch }) => watch(handle.path, schedule, { recursive: true, delayMs: 300 })).then(stop => {
+        if (active) unwatch = stop
+        else stop()
+      }).catch(error => {
+        if (!active) return
+        setVaultError(`Could not watch the vault; checking periodically instead: ${errorMessage(error, 'Watcher unavailable.')}`)
+      })
+    } else {
+      interval = setInterval(schedule, 2500)
+    }
+    schedule()
+    return () => {
+      active = false
+      clearTimeout(timer)
+      clearInterval(interval)
+      unwatch?.()
+    }
+  }, [vault, vaultLoadVersion])
   const chooseVault = async () => {
     if (!supportsFileSystemAccess()) {
       setVaultError('Local vault folders require a Chromium-based browser with File System Access support.')
@@ -1798,9 +1919,10 @@ export default function App() {
       if (!selectedPath) return
       const selectedHandle = isTauriRuntime() ? nativeDirectory(selectedPath) : selected
       if (!isTauriRuntime() && !await ensureVaultPermission(selectedHandle, true)) throw new Error('Write permission was not granted for this folder.')
-      await storeVaultHandle(selectedHandle)
-      vaultHandleRef.current = selectedHandle
-      await refreshVault(selectedHandle)
+      await runVault(async () => {
+        await refreshVault(selectedHandle)
+        await storeVaultHandle(selectedHandle)
+      })
       setSettings(current => ({ ...current, accentChosen: true }))
       setVaultError('')
     } catch (error) {
@@ -1820,9 +1942,10 @@ export default function App() {
       if (!selectedPath) return
       const handle = isTauriRuntime() ? nativeDirectory(selectedPath) : selected
       if (!isTauriRuntime() && !await ensureVaultPermission(handle, true)) throw new Error('Write permission was not granted for this folder.')
-      await storeVaultHandle(handle)
-      vaultHandleRef.current = handle
-      await refreshVault(handle)
+      await runVault(async () => {
+        await refreshVault(handle)
+        await storeVaultHandle(handle)
+      })
       setSettings(current => ({ ...current, accentChosen: true }))
       setVaultError('')
     } catch (error) {
@@ -1831,35 +1954,64 @@ export default function App() {
   }
   const newNote = async (targetFolder = folderFilter) => {
     try {
-      if (!vault || !vaultHandleRef.current) return
-      const folder = targetFolder || ''
-      const parentHandle = folder ? folderHandles.current.get(folder) : vaultHandleRef.current
-      if (!parentHandle) return setVaultError('The selected folder is no longer available.')
-      const title = 'Untitled note'
-      let fileName = noteFileName(title)
-      let suffix = 2
-      while (true) {
-        try { await parentHandle.getFileHandle(fileName); fileName = `${noteFileName(title).replace(/\.html$/, '')} ${suffix++}.html` } catch { break }
-      }
-      const note = { id: `${folder}/${fileName}`, title, fileName, folder, parentHandle, content: '<p></p>', defaultAlign: settings.defaultAlign || 'left', defaultDirection: settings.defaultDirection || 'ltr', updated: 'Saving' }
-      const saved = await writeNoteFile(note)
-      setNotes(all => [...all, { ...saved, updated: 'Saved' }])
-      setSelectedId(saved.id)
+      await runVault(async () => {
+        if (!vault || !vaultHandleRef.current) return
+        const folder = targetFolder || ''
+        const parentHandle = folder ? folderHandles.current.get(folder) : vaultHandleRef.current
+        if (!parentHandle) return setVaultError('The selected folder is no longer available.')
+        const title = 'Untitled note'
+        let fileName = noteFileName(title)
+        let suffix = 2
+        while (true) {
+          try { await parentHandle.getFileHandle(fileName); fileName = `${noteFileName(title).replace(/\.html$/, '')} ${suffix++}.html` } catch { break }
+        }
+        const note = { id: `${folder}/${fileName}`, title, fileName, folder, parentHandle, content: '<p></p>', defaultAlign: settings.defaultAlign || 'left', defaultDirection: settings.defaultDirection || 'ltr', updated: 'Saving' }
+        const saved = await writeNoteFile(note)
+        setNotes(all => [...all, { ...saved, updated: 'Saved' }])
+        setSelectedId(saved.id)
+      })
     } catch (error) {
       setVaultError(`Could not create the note: ${error.message}`)
     }
   }
-  const renameFile = async id => {
-    const file = notes.find(note => note.id === id)
+  const renameFile = async (id, requestedTitle, automatic = false) => {
+    const file = notesRef.current.find(note => note.id === id)
     if (!file) return
-    const title = window.prompt('Note name', file.title)
-    if (!title?.trim() || title.trim() === file.title) return
+    const title = automatic ? requestedTitle : window.prompt('Note name', file.title)
+    if (!title?.trim() || noteFileName(title.trim()) === file.fileName) return
+    const handle = vaultHandleRef.current
     try {
-      const renamed = await renameNoteFile(file, title.trim())
-      setNotes(all => all.map(note => note.id === id ? { ...renamed, updated: 'Saved' } : note))
-      if (selectedId === id) setSelectedId(renamed.id)
+      await runVault(async () => {
+        let current = notesRef.current.find(note => note.id === id)
+        if (!current || handle !== vaultHandleRef.current) return
+        if (automatic && current.title !== title.trim()) return
+        if (current._conflict || current._editing) throw new Error('Resolve the external change or finish editing the equation first.')
+        if (current._dirty && !await saveInsideQueue(id, handle)) return
+        current = notesRef.current.find(note => note.id === id)
+        if (!current || current._dirty || current._conflict) throw new Error('Wait for your edits to finish saving, then rename again.')
+        if (automatic && current.title !== title.trim()) return
+        if (await readNoteSource(current) !== current._diskSource) {
+          await scanCurrentVault(handle)
+          throw new Error('The file changed outside the app. Resolve the change before renaming.')
+        }
+        const version = current._version
+        const renamed = await renameNoteFile(current, title.trim())
+        if (handle !== vaultHandleRef.current) return
+        let dirty = false
+        setNotes(all => all.map(note => {
+          if (note.id !== id) return note
+          dirty = note._version !== version
+          return { ...note, ...renamed, ...(dirty ? { content: note.content, title: note.title, defaultAlign: note.defaultAlign, defaultDirection: note.defaultDirection, _version: note._version } : {}), _dirty: dirty, updated: dirty ? 'Saving' : 'Saved' }
+        }))
+        setSelectedId(currentId => currentId === id ? renamed.id : currentId)
+        setOpenTabs(tabs => tabs.map(tab => tab === id ? renamed.id : tab))
+        setPinnedIds(pins => Array.isArray(pins) ? pins.map(pin => pin === id ? renamed.id : pin) : pins)
+        clearTimeout(draftTimers.current.get(id))
+        draftTimers.current.delete(id)
+        if (dirty) queueSave(renamed.id)
+      })
     } catch (error) {
-      setVaultError(`Could not rename “${file.title}”: ${error.message}`)
+      setVaultError(`Could not rename “${file.title}”: ${errorMessage(error, 'Rename failed.')}`)
     }
   }
   const renameFolder = async folder => {
@@ -1867,28 +2019,51 @@ export default function App() {
     const nextName = window.prompt('Folder name', currentName)
     if (!nextName?.trim() || nextName.trim() === currentName) return
     try {
-      const parentPath = folder.split('/').slice(0, -1).join('/')
-      const parent = parentPath ? folderHandles.current.get(parentPath) : vaultHandleRef.current
-      const handle = folderHandles.current.get(folder)
-      if (!parent || !handle) throw new Error('The selected folder is no longer available.')
-      if (handle.kind === 'native-directory') {
-        const { join, rename } = await nativeApis()
-        await rename(handle.path, await join(parent.path, nextName.trim()))
-      } else if (typeof handle.move === 'function') {
-        await handle.move(nextName.trim())
-      } else {
-        throw new Error('Renaming folders is not supported by this browser.')
-      }
-      const nextFolder = parentPath ? `${parentPath}/${nextName.trim()}` : nextName.trim()
-      const nextFilter = folderFilter === folder || folderFilter?.startsWith(`${folder}/`)
-        ? `${nextFolder}${folderFilter.slice(folder.length)}`
-        : folderFilter
-      const nextSelectedId = selectedId.startsWith(`${folder}/`)
-        ? `${nextFolder}${selectedId.slice(folder.length)}`
-        : selectedId
-      await refreshVault(vaultHandleRef.current)
-      setFolderFilter(nextFilter)
-      setSelectedId(nextSelectedId)
+      await runVault(async () => {
+        if (notesRef.current.some(note => note._editing && (note.folder === folder || note.folder.startsWith(`${folder}/`)))) {
+          throw new Error('Finish editing the equation before renaming its folder.')
+        }
+        const parentPath = folder.split('/').slice(0, -1).join('/')
+        const parent = parentPath ? folderHandles.current.get(parentPath) : vaultHandleRef.current
+        const handle = folderHandles.current.get(folder)
+        if (!parent || !handle) throw new Error('The selected folder is no longer available.')
+        if (handle.kind === 'native-directory') {
+          const { join, rename } = await nativeApis()
+          await rename(handle.path, await join(parent.path, nextName.trim()))
+        } else if (typeof handle.move === 'function') {
+          await handle.move(nextName.trim())
+        } else {
+          throw new Error('Renaming folders is not supported by this browser.')
+        }
+        const nextFolder = parentPath ? `${parentPath}/${nextName.trim()}` : nextName.trim()
+        const nextFilter = folderFilter === folder || folderFilter?.startsWith(`${folder}/`)
+          ? `${nextFolder}${folderFilter.slice(folder.length)}`
+          : folderFilter
+        const handles = new Map()
+        const scanned = await scanVault(vaultHandleRef.current, (path, entry) => handles.set(path, entry))
+        folderHandles.current = handles
+        const byId = new Map(scanned.notes.map(note => [note.id, note]))
+        const movedId = id => id.startsWith(`${folder}/`) ? `${nextFolder}${id.slice(folder.length)}` : id
+        setNotes(all => reconcileVaultNotes(all.map(note => {
+          const id = movedId(note.id)
+          if (id === note.id) return note
+          const fresh = byId.get(id)
+          return { ...note, id, folder: `${nextFolder}${note.folder.slice(folder.length)}`, parentHandle: fresh?.parentHandle || note.parentHandle, fileHandle: fresh?.fileHandle || note.fileHandle }
+        }), scanned.notes))
+        setFolders(scanned.folders)
+        setFolderFilter(nextFilter)
+        setSelectedId(current => movedId(current))
+        setOpenTabs(tabs => tabs.map(movedId))
+        setPinnedIds(pins => Array.isArray(pins) ? pins.map(movedId) : pins)
+        for (const [id, timer] of draftTimers.current) {
+          const nextId = movedId(id)
+          if (nextId !== id) {
+            clearTimeout(timer)
+            draftTimers.current.delete(id)
+            queueSave(nextId)
+          }
+        }
+      })
     } catch (error) {
       setVaultError(`Could not rename folder: ${error.message}`)
     }
@@ -1898,52 +2073,93 @@ export default function App() {
     const folder = window.prompt('Folder name')
     if (!folder?.trim()) return
     try {
-      const parent = targetFolder ? folderHandles.current.get(targetFolder) : vaultHandleRef.current
-      if (!parent) throw new Error('The selected folder is no longer available.')
-      const handle = await parent.getDirectoryHandle(folder.trim(), { create: true })
-      const path = targetFolder ? `${targetFolder}/${folder.trim()}` : folder.trim()
-      folderHandles.current.set(path, handle)
-      setFolders(all => all.includes(path) ? all : [...all, path].sort())
-      setFolderFilter(path)
+      await runVault(async () => {
+        const parent = targetFolder ? folderHandles.current.get(targetFolder) : vaultHandleRef.current
+        if (!parent) throw new Error('The selected folder is no longer available.')
+        const handle = await parent.getDirectoryHandle(folder.trim(), { create: true })
+        const path = targetFolder ? `${targetFolder}/${folder.trim()}` : folder.trim()
+        folderHandles.current.set(path, handle)
+        setFolders(all => all.includes(path) ? all : [...all, path].sort())
+        setFolderFilter(path)
+      })
     } catch (error) { setVaultError(`Could not create folder: ${error.message}`) }
   }
   const deleteFile = async id => {
     const file = notes.find(note => note.id === id)
     if (!file || !window.confirm(`Delete “${file.title}”?`)) return
     try {
-      await file.parentHandle.removeEntry(file.fileName)
-      const remaining = notes.filter(note => note.id !== id)
-      setNotes(remaining); setSelectedId(remaining[0]?.id || '')
+      await runVault(async () => {
+        await file.parentHandle.removeEntry(file.fileName)
+        setNotes(all => all.filter(note => note.id !== id))
+        setSelectedId(current => current === id ? notesRef.current[0]?.id || '' : current)
+      })
     } catch (error) { setVaultError(`Could not delete “${file.title}”: ${error.message}`) }
   }
   const deleteFolder = async folder => {
     if (!window.confirm(`Delete folder “${folder}” and its notes?`)) return
     try {
-      const parentPath = folder.split('/').slice(0, -1).join('/')
-      const parent = parentPath ? folderHandles.current.get(parentPath) : vaultHandleRef.current
-      await parent.removeEntry(folder.split('/').pop(), { recursive: true })
-      const remaining = notes.filter(note => note.folder !== folder && !note.folder.startsWith(`${folder}/`))
-      setFolders(all => all.filter(name => name !== folder && !name.startsWith(`${folder}/`)))
-      setNotes(remaining); setFolderFilter(null); setSelectedId(remaining[0]?.id || '')
+      await runVault(async () => {
+        const parentPath = folder.split('/').slice(0, -1).join('/')
+        const parent = parentPath ? folderHandles.current.get(parentPath) : vaultHandleRef.current
+        await parent.removeEntry(folder.split('/').pop(), { recursive: true })
+        setFolders(all => all.filter(name => name !== folder && !name.startsWith(`${folder}/`)))
+        setNotes(all => all.filter(note => note.folder !== folder && !note.folder.startsWith(`${folder}/`)))
+        setFolderFilter(null); setSelectedId(current => notesRef.current.some(note => note.id === current) ? current : notesRef.current[0]?.id || '')
+      })
     } catch (error) { setVaultError(`Could not delete folder: ${error.message}`) }
   }
   const deleteVault = async () => {
     if (!window.confirm('Close this vault and forget its local folder? Files on disk will not be deleted.')) return
-    await clearVaultHandle()
-    setNotes([]); setFolders([]); setVault(null); setSelectedId(''); setFolderFilter(null)
+    if (notesRef.current.some(note => note._dirty || note._editing || note._conflict)) {
+      setVaultError('Resolve or save your pending edits before closing the vault.')
+      return
+    }
+    await runVault(async () => {
+      if (notesRef.current.some(note => note._dirty || note._editing || note._conflict)) throw new Error('Pending edits must be saved before closing the vault.')
+      await clearVaultHandle()
+      vaultHandleRef.current = null
+      setNotes([]); setFolders([]); setVault(null); setSelectedId(''); setFolderFilter(null)
+    }).catch(error => setVaultError(`Could not close the vault: ${errorMessage(error, 'Close failed.')}`))
   }
   const replaceNotes = async ({ query, replacement, scope }) => {
-    const targets = scope === 'vault' ? notes : selected ? [selected] : []
+    const ids = scope === 'vault' ? notesRef.current.map(note => note.id) : selected ? [selected.id] : []
+    const handle = vaultHandleRef.current
     try {
-      const changed = await Promise.all(targets.map(async note => {
-        const result = replaceHtmlText(note.content, query, replacement)
-        if (!result.count) return { note, count: 0 }
-        const saved = await writeNoteFile({ ...note, content: result.html })
-        return { note: { ...saved, content: result.html, updated: 'Saved' }, count: result.count }
-      }))
-      const changedById = new Map(changed.filter(item => item.count).map(item => [item.note.id, item.note]))
-      if (changedById.size) setNotes(all => all.map(note => changedById.get(note.id) || note))
-      setSearchPanel(current => current ? { ...current, replaced: changed.reduce((sum, item) => sum + item.count, 0) } : current)
+      const count = await runVault(async () => {
+        let total = 0
+        for (const id of ids) {
+          if (handle !== vaultHandleRef.current) break
+          let note = notesRef.current.find(item => item.id === id)
+          if (!note) continue
+          if (note._conflict || note._editing) throw new Error('Resolve external changes and finish editing equations before replacing text.')
+          if (note._dirty && !await saveInsideQueue(id, handle)) throw new Error('Resolve the external change before replacing text.')
+          note = notesRef.current.find(item => item.id === id)
+          if (!note || note._dirty || note._conflict) throw new Error('Wait for pending edits to finish saving before replacing text.')
+          if (await readNoteSource(note) !== note._diskSource) {
+            await scanCurrentVault(handle)
+            throw new Error('A file changed outside the app. Review it before replacing text.')
+          }
+          const result = replaceHtmlText(note.content, query, replacement)
+          if (!result.count) continue
+          if (notesRef.current.find(item => item.id === id)?._version !== note._version) throw new Error('The note changed during replacement. Try again.')
+          const saved = await writeNoteFile({ ...note, content: result.html })
+          let changedDuringWrite = false
+          setNotes(all => all.map(item => {
+            if (item.id !== id) return item
+            changedDuringWrite = item._version !== note._version
+            return changedDuringWrite
+              ? { ...item, _diskSource: saved._diskSource, fileHandle: saved.fileHandle, _dirty: true }
+              : { ...saved, _dirty: false, updated: 'Saved', _reloadVersion: (item._reloadVersion || 0) + 1 }
+          }))
+          if (changedDuringWrite) {
+            queueSave(id)
+            throw new Error('The note was edited during replacement. Its latest draft was preserved.')
+          }
+          total += result.count
+        }
+        return total
+      })
+      setSearchPanel(current => current ? { ...current, replaced: count } : current)
     } catch (error) {
       setVaultError(`Could not replace text: ${error.message}`)
     }
@@ -1959,10 +2175,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleShortcut)
   }, [])
   useEffect(() => { if (!vault) vaultHandleRef.current = null }, [vault])
-  useEffect(() => {
-    if (!vault) return
-    loadVaultHandle().then(handle => { vaultHandleRef.current = handle }).catch(() => {})
-  }, [vault])
   const revealItem = async target => {
     let path = null
     if (target.type === 'note') path = notes.find(note => note.id === target.id)?.fileHandle?.path
@@ -1992,14 +2204,16 @@ export default function App() {
     if (!Object.prototype.hasOwnProperty.call(settings, 'accentChosen')) setSettings(current => ({ ...current, accentChosen: true }))
   }, [])
   const noteCountLabel = useMemo(() => `${notes.length} notes`, [notes.length])
+  const conflict = notes.find(note => note._conflict)
   if (vaultBusy) return <div className="app-shell theme-dark"><div className="empty-state"><h1>Checking local vault</h1></div></div>
   return <div className={`app-root ${settings.dark ? 'theme-dark' : 'theme-light'}`}>
   <div className={`app-shell density-${settings.density} ${settings.dark ? 'theme-dark' : 'theme-light'}`}>
     {exportOpen && notes.find(n => n.id === exportOpen) && <ExportDialog note={notes.find(n => n.id === exportOpen)} settings={settings} onClose={() => setExportOpen(null)} />}
     <VaultSidebar vault={vault} notes={notes} folders={folders} resetExpansionKey={vaultLoadVersion} selectedId={selectedId} onSelect={setSelectedId} onNewNote={newNote} onNewFolder={newFolder} onOpenVault={chooseVault} onNewVault={createVault} onConvertMarkdown={() => setConvertingMarkdown(true)} folderFilter={folderFilter} setFolderFilter={setFolderFilter} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} onRenameFile={renameFile} onRenameFolder={renameFolder} onDeleteFile={deleteFile} onDeleteFolder={deleteFolder} onDeleteVault={deleteVault} onReveal={revealItem} onExport={setExportOpen} settings={settings} setSettings={setSettings} onOpenSettings={() => setShowSettings(true)} />
     <div className="workspace"><header className="topbar"><div className="mobile-title"><Menu size={18} /><b>{selected?.title || 'No note selected'}</b></div><div className="topbar-actions" /></header>{vaultError && vault && <div className="vault-error" role="alert">{vaultError}</div>}
+      {conflict && <div className="vault-error" role="alert">“{conflict.title}” changed or was removed outside the app. Your unsaved edits are preserved. {conflict.id !== selected?.id && <button className="empty-action" onClick={() => setSelectedId(conflict.id)}>View note</button>} <button className="empty-action" onClick={() => reloadConflict(conflict.id)}>Discard edits and reload</button></div>}
       {vault && tabIds.length > 0 && <TabBar tabs={tabIds.map(id => notes.find(n => n.id === id))} activeId={selected?.id} pinned={Array.isArray(pinnedIds) ? pinnedIds : []} onSelect={setSelectedId} onClose={closeTab} onTogglePin={togglePin} canClose={tabIds.length > 1} onReorder={reorderTabs} onContextMenu={openTabMenu} />}<ContextMenu menu={tabMenu} onClose={() => setTabMenu(null)} />
-      <div className="workspace-body" ref={bodyRef}>{selected ? <NoteEditor key={selected.id} note={selected} settings={settings} setSettings={setSettings} onSave={updateNote} onMetaChange={updateNoteMeta} onEditorReady={setActiveEditor} searchTarget={searchTarget} onSearchTargetHandled={handleSearchTarget} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div></div>
+      <div className="workspace-body" ref={bodyRef}>{selected ? <NoteEditor key={`${selected.id}:${selected._reloadVersion || 0}`} note={selected} settings={settings} setSettings={setSettings} onDraft={html => stageNote(selected.id, { content: html })} onEquationEditing={editing => setNotes(all => all.map(note => note.id === selected.id ? { ...note, _editing: editing, _version: editing ? (note._version || 0) + 1 : note._version } : note))} onSave={updateNote} onMetaChange={updateNoteMeta} onEditorReady={setActiveEditor} searchTarget={searchTarget} onSearchTargetHandled={handleSearchTarget} /> : <div className="empty-state">{vault ? <><h1>{vault.name}</h1><div><button className="empty-action" onClick={newNote}><FilePlus2 size={15} />Create note</button><button className="empty-action" onClick={newFolder}><FolderPlus size={15} />Create folder</button></div></> : <><h1>No vault opened</h1><div><button className="empty-action" onClick={chooseVault}><Folder size={15} />Open vault</button><button className="empty-action" onClick={createVault}><Plus size={15} />Create vault</button></div>{vaultError && <p role="alert">{vaultError}</p>}</>}</div>}</div></div>
     {showSettings && <SettingsPanel settings={settings} setSettings={setSettings} onClose={() => setShowSettings(false)} />}
     {convertingMarkdown && <MarkdownConversionDialog onClose={() => setConvertingMarkdown(false)} />}
     {searchPanel && <SearchPanel notes={notes} selectedId={selectedId} activeEditor={activeEditor} initialScope={searchPanel.initialScope} replaceMode={searchPanel.replaceMode} onClose={() => setSearchPanel(null)} onSelectMatch={(id, match) => {
