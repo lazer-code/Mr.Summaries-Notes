@@ -12,6 +12,7 @@ import { imageAspectRatio, imageWidthAttribute, mediaAlignmentAttribute, mediaVi
 import { findDocumentMatches, revealSearchMatch, searchShortcut } from './searchMatches'
 import { trackHeading } from './tocTracking'
 import { createSerialQueue, reconcileVaultNotes, saveTrackedNote } from './vaultSync'
+import { selectAfterEquation } from './equationNavigation'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -463,7 +464,7 @@ async function renameNoteFile(note, nextTitle) {
   return { ...renamed, id: `${note.folder}/${nextFileName}` }
 }
 
-function MathNodeView({ node, getPos }) {
+export function MathNodeView({ node, getPos }) {
   const fieldRef = useRef(null)
   useEffect(() => {
     if (fieldRef.current && fieldRef.current.value !== node.attrs.latex) fieldRef.current.value = node.attrs.latex
@@ -474,7 +475,7 @@ function MathNodeView({ node, getPos }) {
     const position = typeof getPos === 'function' ? getPos() : null
     if (typeof position === 'number') window.dispatchEvent(new CustomEvent('uninotes:open-math', { detail: { position } }))
   }
-  return <NodeViewWrapper className={`math-node ${node.attrs.display ? 'math-block' : 'math-inline'}${node.attrs.latex ? '' : ' math-empty'}`} data-math-position={typeof getPos === 'function' ? getPos() : ''} onPointerDownCapture={openEditor} onClickCapture={openEditor}>
+  return <NodeViewWrapper as={node.attrs.display ? 'div' : 'span'} className={`math-node ${node.attrs.display ? 'math-block' : 'math-inline'}${node.attrs.latex ? '' : ' math-empty'}`} data-math-position={typeof getPos === 'function' ? getPos() : ''} onPointerDownCapture={openEditor} onClickCapture={openEditor}>
     <math-field ref={fieldRef} read-only="true" virtual-keyboard-mode="manual" smart-mode="true" />
   </NodeViewWrapper>
 }
@@ -504,7 +505,7 @@ function EquationDock({ equation, onChange, onApply, onClose }) {
   </div>
 }
 
-const MathNode = Node.create({
+export const MathNode = Node.create({
   name: 'math',
   group: 'inline',
   inline: true,
@@ -832,7 +833,9 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
   useEffect(() => () => equationEditingRef.current(false), [])
   useEffect(() => { equationRef.current = equation }, [equation])
   const openEquation = (position, node, isNew = false) => {
-    setEquation({ position, latex: node.attrs.latex, originalLatex: node.attrs.latex, display: node.attrs.display, isNew })
+    const next = { position, latex: node.attrs.latex, originalLatex: node.attrs.latex, display: node.attrs.display, isNew }
+    equationRef.current = next
+    setEquation(next)
   }
   const removeIfEmpty = current => {
     if (!current || !editor || current.latex.trim()) return false
@@ -841,23 +844,26 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
     editor.view.dispatch(editor.state.tr.delete(current.position, current.position + node.nodeSize))
     return true
   }
-  const closeEquation = () => {
-    removeIfEmpty(equation)
-    setEquation(null)
-    onEquationEditing(false)
-  }
-  const applyEquation = () => {
+  const finishEquation = apply => {
     if (!equation || !editor) return
-    if (removeIfEmpty(equation)) { setEquation(null); onEquationEditing(false); return }
-    editor.commands.command(({ tr }) => {
-      const node = tr.doc.nodeAt(equation.position)
-      if (!node || node.type.name !== 'math') return false
-      tr.setNodeMarkup(equation.position, undefined, { ...node.attrs, latex: equation.latex })
-      return true
-    })
+    const removed = removeIfEmpty(equation)
+    if (!removed) {
+      editor.commands.command(({ tr }) => {
+        const node = tr.doc.nodeAt(equation.position)
+        if (!node || node.type.name !== 'math') return false
+        if (apply && node.attrs.latex !== equation.latex) {
+          tr.setNodeMarkup(equation.position, undefined, { ...node.attrs, latex: equation.latex })
+        }
+        return selectAfterEquation(tr, equation.position)
+      })
+    }
+    equationRef.current = null
     setEquation(null)
     onEquationEditing(false)
+    editor.view.focus()
   }
+  const closeEquation = () => finishEquation(false)
+  const applyEquation = () => finishEquation(true)
   const insertMath = display => {
     if (!editor) return
     const position = editor.state.selection.from
