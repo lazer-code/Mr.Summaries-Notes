@@ -13,6 +13,7 @@ import { findDocumentMatches, revealSearchMatch, searchShortcut } from './search
 import { trackHeading } from './tocTracking'
 import { createSerialQueue, reconcileVaultNotes, saveTrackedNote } from './vaultSync'
 import { selectAfterEquation } from './equationNavigation'
+import { normalizeEquationMarkup } from './equationMarkup'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -330,7 +331,7 @@ function noteFileName(title) {
 
 function stripHtmlDocument(source) {
   const parser = new DOMParser()
-  const doc = parser.parseFromString(source, 'text/html')
+  const doc = parser.parseFromString(normalizeEquationMarkup(source), 'text/html')
   const body = doc.body
   return {
     content: body?.innerHTML || source,
@@ -470,7 +471,7 @@ export function MathNodeView({ node, getPos }) {
     if (fieldRef.current && fieldRef.current.value !== node.attrs.latex) fieldRef.current.value = node.attrs.latex
   }, [node.attrs.latex])
   const openEditor = event => {
-    if (event.button !== 0) return
+    if (event.button !== 0 || (node.attrs.display && node.attrs.latex && event.target === event.currentTarget)) return
     event.preventDefault()
     event.stopPropagation()
     const position = typeof getPos === 'function' ? getPos() : null
@@ -515,10 +516,11 @@ export const MathNode = Node.create({
   addAttributes: () => ({ latex: { default: 'x^2 + y^2 = z^2' }, display: { default: false } }),
   parseHTML: () => [
     { tag: 'span[data-math-inline]', getAttrs: node => ({ latex: node.getAttribute('data-math-inline'), display: false }) },
+    { tag: 'span[data-math-block]', getAttrs: node => ({ latex: node.getAttribute('data-math-block'), display: true }) },
     { tag: 'div[data-math-block]', getAttrs: node => ({ latex: node.getAttribute('data-math-block'), display: true }) }
   ],
   renderHTML: ({ node, HTMLAttributes }) => node.attrs.display
-    ? ['div', mergeAttributes(HTMLAttributes, { 'data-math-block': node.attrs.latex })]
+    ? ['span', mergeAttributes(HTMLAttributes, { 'data-math-block': node.attrs.latex, style: 'display:block' })]
     : ['span', mergeAttributes(HTMLAttributes, { 'data-math-inline': node.attrs.latex })],
   addNodeView: () => ReactNodeViewRenderer(MathNodeView),
   addInputRules: () => [
@@ -888,10 +890,10 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
   const editor = useEditor({
     extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }), TocFlash, MathNode, VideoNode, MediaImage.configure({ allowBase64: true }), Table.configure({ resizable: true }), TableRow, TableHeader, TableCell, TextAlign.configure({ types: ['heading', 'paragraph', 'tableCell', 'tableHeader'] }), LineSpacing, Underline, TextStyle, FontSize, Color, ContrastHighlight.configure({ multicolor: true }), Link.configure({ openOnClick: false }), Placeholder.configure({ placeholder: '' })],
     shouldRerenderOnTransaction: true,
-    content: note.content,
+    content: normalizeEquationMarkup(note.content),
     editorProps: {
       attributes: { class: 'editor-content', spellcheck: 'true' },
-      transformPastedHTML: normalizePastedImages,
+      transformPastedHTML: html => normalizePastedImages(normalizeEquationMarkup(html)),
       handlePaste(view, event) {
         const file = [...(event.clipboardData?.files || [])].find(item => item.type.startsWith('image/'))
         if (!file) return false
@@ -967,7 +969,11 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
     return () => cancelAnimationFrame(frame)
   }, [editor, note.id, onSearchTargetHandled, raw, searchTarget])
   useEffect(() => () => clearTimeout(saveTimer.current), [])
-  useEffect(() => { if (editor && editor.getHTML() !== note.content) editor.commands.setContent(note.content, { emitUpdate: false }) }, [editor, note.id])
+  useEffect(() => {
+    if (!editor) return
+    const content = normalizeEquationMarkup(note.content)
+    if (editor.getHTML() !== content) editor.commands.setContent(content, { emitUpdate: false })
+  }, [editor, note.id])
   useEffect(() => {
     if (!editor) return
     const element = editor.view.dom
@@ -1000,7 +1006,7 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
     return () => { window.removeEventListener('keydown', handleEscape); window.removeEventListener('pointerdown', handleOutside) }
   }, [equation])
   useEffect(() => {
-    if (!raw && editor && rawHtml !== editor.getHTML()) editor.commands.setContent(rawHtml)
+    if (!raw && editor && rawHtml !== editor.getHTML()) editor.commands.setContent(normalizeEquationMarkup(rawHtml))
   }, [raw, editor])
   useEffect(() => {
     const handler = e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (editor) onSave(raw ? rawHtml : editor.getHTML()) } }
@@ -1271,7 +1277,7 @@ function buildExportHtml(note, settings, theme) {
   const vars = [`--accent:${settings.accent}`, `--bold:${settings.boldColor}`, `--heading:${headingColors.h1}`, ...Object.entries(headingColors).map(([level, color]) => `--heading-${level}:${color}`)].join(';')
   const align = note.defaultAlign || 'left'
   const direction = note.defaultDirection || 'ltr'
-  const doc = new DOMParser().parseFromString(normalizeHighlights(note.content), 'text/html')
+  const doc = new DOMParser().parseFromString(normalizeHighlights(normalizeEquationMarkup(note.content)), 'text/html')
   doc.querySelectorAll('img[width],video[width]').forEach(node => {
     node.style.width = mediaWidth(node.getAttribute('width'))
     const ratio = node.tagName === 'IMG' && imageAspectRatio(node.getAttribute('width'), node.getAttribute('height'))
@@ -1283,7 +1289,7 @@ function buildExportHtml(note, settings, theme) {
   doc.querySelectorAll('[data-math-inline],[data-math-block]').forEach(node => {
     node.textContent = node.getAttribute('data-math-inline') ?? node.getAttribute('data-math-block') ?? ''
   })
-  const extra = `html{background:${dark ? '#0e1016' : '#fff'}}body{overflow:auto;background:${dark ? '#0e1016' : '#fff'}}.workspace-body{overflow:visible;min-height:100vh}.editor-pane{margin:0 auto;width:100%;max-width:none}.editor-content strong,.theme-light .editor-content strong{color:var(--bold)}[data-math-inline]{display:inline-block;direction:ltr;font-family:'Cambria Math',Georgia,serif;font-style:italic}[data-math-block]{display:block;text-align:center;margin:1.5rem 0;direction:ltr;font-family:'Cambria Math',Georgia,serif;font-style:italic}html,body,*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@page{margin:0}@media print{html,body{margin:0;height:auto;overflow:visible}.workspace-body{min-height:0;height:auto}.editor-pane{width:100%;margin:0}}`
+  const extra = `html{background:${dark ? '#0e1016' : '#fff'}}body{overflow:auto;background:${dark ? '#0e1016' : '#fff'}}.workspace-body{overflow:visible;min-height:100vh}.editor-pane{margin:0 auto;width:100%;max-width:none}.editor-content strong,.theme-light .editor-content strong{color:var(--bold)}[data-math-inline]{display:inline-block;direction:ltr;font-family:'Cambria Math',Georgia,serif;font-style:italic}[data-math-block]{display:block;text-align:center;margin:0;direction:ltr;font-family:'Cambria Math',Georgia,serif;font-style:italic}html,body,*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@page{margin:0}@media print{html,body{margin:0;height:auto;overflow:visible}.workspace-body{min-height:0;height:auto}.editor-pane{width:100%;margin:0}}`
   const css = `${appCss}\n${extra}`
   return `<!doctype html><html lang="en" class="${dark ? 'dark' : ''}"><head><meta charset="utf-8"><title>${escapeHtml(note.title)}</title><style>${css}</style></head><body class="${dark ? 'theme-dark' : 'theme-light'} density-${settings.density || 'comfortable'}" data-default-align="${align}" dir="${direction}" style="${vars}"><div class="workspace-body"><div class="editor-pane"><div class="editor-content" style="text-align:${align};direction:${direction}">${doc.body.innerHTML}</div></div></div></body></html>`
 }
