@@ -579,6 +579,9 @@ html{scroll-behavior:smooth}
 .search-replace{border-radius:6px!important}
 .math-node.math-empty::before{content:'Empty equation';display:inline-block;padding:2px 10px;border:1px dashed var(--p-line-2,#555);border-radius:6px;color:var(--p-muted,#888);font-size:.8em;cursor:pointer}
 .math-node.math-empty math-field{display:none}
+.math-node.math-inline{unicode-bidi:isolate;vertical-align:baseline}
+.math-node.math-inline math-field{min-width:0;color:inherit;font-size:1em;line-height:normal;padding:0}
+.math-node.math-inline math-field::part(container),.math-node.math-inline math-field::part(content){padding-inline:0}
 
 .editor-content{padding-bottom:45vh!important}
 @media print{.editor-content{padding-bottom:0!important}}
@@ -671,9 +674,3 @@ header.topbar{display:none!important}
 @media print{.document-layout{display:block}.document-layout>.toc-dock{display:none}}
 .toc-panel li button[aria-current="location"]{background:color-mix(in srgb,var(--accent) 18%,var(--p-panel));box-shadow:inset 3px 0 var(--accent);font-weight:600}
 .toc-panel[dir="rtl"] li button[aria-current="location"]{box-shadow:inset -3px 0 var(--accent)}
-.markdown-conversion{width:min(520px,94vw);height:auto;max-height:90vh;overflow:auto}
-.markdown-conversion-body{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.markdown-conversion-body p{flex-basis:100%;margin:8px 0;color:var(--p-muted)}
-.markdown-conversion-body span{font-size:12px;overflow-wrap:anywhere;min-width:0}
-.markdown-conversion footer{flex-wrap:wrap}
-.markdown-conversion button:disabled{opacity:.5;cursor:not-allowed}
