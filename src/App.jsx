@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import appCss from './styles.css?inline'
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor } from '@tiptap/react'
-import { Extension, InputRule, Node, mergeAttributes } from '@tiptap/core'
+import { Extension, InputRule, Node, mergeAttributes, nodePasteRule } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { DOMParser as ProseMirrorDOMParser } from '@tiptap/pm/model'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
@@ -13,7 +13,7 @@ import { findDocumentMatches, revealSearchMatch, searchShortcut } from './search
 import { trackHeading } from './tocTracking'
 import { createSerialQueue, reconcileVaultNotes, saveTrackedNote } from './vaultSync'
 import { selectAfterEquation } from './equationNavigation'
-import { normalizeEquationMarkup } from './equationMarkup'
+import { normalizeEquationMarkup, convertMathDelimiters, convertMathInHtml } from './equationMarkup'
 import { convertLatexToMathMl } from 'mathlive'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
@@ -488,12 +488,27 @@ function EquationDock({ equation, onChange, onApply, onClose }) {
   useEffect(() => {
     const field = fieldRef.current
     if (!field) return
-    field.value = equation.latex
+    if (field.value !== equation.latex) field.value = equation.latex
     field.focus()
     const handleInput = () => onChange(field.value)
+    
+// Listen for Ctrl+Shift+Enter (or Cmd+Shift+Enter)
+    const handleKeyDown = event => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && event.shiftKey) {
+        event.preventDefault()
+        event.stopPropagation()
+        onApply(field.value)
+      }
+    }
+
     field.addEventListener('input', handleInput)
-    return () => field.removeEventListener('input', handleInput)
-  }, [equation.latex, onChange])
+    field.addEventListener('keydown', handleKeyDown)
+    return () => {
+      field.removeEventListener('input', handleInput)
+      field.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [equation.latex, onChange, onApply])
+
   const toggleKeyboard = () => fieldRef.current?.executeCommand?.('toggleVirtualKeyboard')
   return <div className="equation-dock" role="dialog" aria-label="Equation editor">
     <div className="equation-dock-heading">
@@ -503,7 +518,7 @@ function EquationDock({ equation, onChange, onApply, onClose }) {
     <div className="equation-dock-body">
       <math-field ref={fieldRef} virtual-keyboard-mode="manual" smart-mode="true" aria-label="Equation LaTeX editor" />
       <button className="equation-keyboard" onClick={toggleKeyboard} title="Toggle virtual keyboard" aria-label="Toggle virtual keyboard"><Keyboard size={17} /></button>
-      <button className="equation-apply" onClick={onApply}>{equation.isNew ? 'Insert equation' : 'Apply changes'}<Check size={15} /></button>
+      <button className="equation-apply" onClick={() => onApply(fieldRef.current?.value)}>{equation.isNew ? 'Insert equation' : 'Apply changes'}<Check size={15} /></button>
     </div>
   </div>
 }
@@ -535,7 +550,31 @@ export const MathNode = Node.create({
       const node = state.schema.nodes.math.create({ latex: match[1], display: false })
       state.tr.replaceWith(range.from, range.to, prefix ? [state.schema.text(prefix), node] : node)
     }})
-  ]
+  ],
+  addPasteRules() {
+    return [
+      nodePasteRule({
+        find: /\$\$([\s\S]+?)\$\$/g,
+        type: this.type,
+        getAttributes: match => ({ latex: match[1].trim(), display: true })
+      }),
+      nodePasteRule({
+        find: /\\\[([\s\S]+?)\\\]/g,
+        type: this.type,
+        getAttributes: match => ({ latex: match[1].trim(), display: true })
+      }),
+      nodePasteRule({
+        find: /\$([^$\n]+?)\$/g,
+        type: this.type,
+        getAttributes: match => ({ latex: match[1].trim(), display: false })
+      }),
+      nodePasteRule({
+        find: /\\\(([\s\S]+?)\\\)/g,
+        type: this.type,
+        getAttributes: match => ({ latex: match[1].trim(), display: false })
+      })
+    ]
+  }
 })
 
 function IconButton({ label, children, active, onClick, style }) {
@@ -838,24 +877,20 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
     const next = { position, latex: node.attrs.latex, originalLatex: node.attrs.latex, display: node.attrs.display, isNew }
     setEquation(next)
   }
-  const removeIfEmpty = current => {
-    if (!current || !editor || current.latex.trim()) return false
-    const node = editor.state.doc.nodeAt(current.position)
-    if (node?.type.name !== 'math') return false
-    editor.view.dispatch(editor.state.tr.delete(current.position, current.position + node.nodeSize))
-    return true
-  }
-  const finishEquation = apply => {
+  const removeIfEmpty = () => false
+  const finishEquation = (apply, overrideLatex) => {
     if (!equation || !editor) return
-    const removed = removeIfEmpty(equation)
+    const latex = typeof overrideLatex === 'string' ? overrideLatex : equation.latex
+    const current = { ...equation, latex }
+    const removed = removeIfEmpty(current)
     if (!removed) {
       editor.commands.command(({ tr }) => {
-        const node = tr.doc.nodeAt(equation.position)
+        const node = tr.doc.nodeAt(current.position)
         if (!node || node.type.name !== 'math') return false
-        if (apply && node.attrs.latex !== equation.latex) {
-          tr.setNodeMarkup(equation.position, undefined, { ...node.attrs, latex: equation.latex })
+        if (apply && node.attrs.latex !== latex) {
+          tr.setNodeMarkup(current.position, undefined, { ...node.attrs, latex })
         }
-        return selectAfterEquation(tr, equation.position)
+        return selectAfterEquation(tr, current.position)
       })
     }
     setEquation(null)
@@ -863,7 +898,7 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
     editor.view.focus()
   }
   const closeEquation = () => finishEquation(false)
-  const applyEquation = () => finishEquation(true)
+  const applyEquation = overrideLatex => finishEquation(true, overrideLatex)
   const insertMath = display => {
     if (!editor) return
     const position = editor.state.selection.from
@@ -892,9 +927,25 @@ function NoteEditor({ note, settings, setSettings, onDraft, onEquationEditing, o
     extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }), TocFlash, MathNode, VideoNode, MediaImage.configure({ allowBase64: true }), Table.configure({ resizable: true }), TableRow, TableHeader, TableCell, TextAlign.configure({ types: ['heading', 'paragraph', 'tableCell', 'tableHeader'] }), LineSpacing, Underline, TextStyle, FontSize, Color, ContrastHighlight.configure({ multicolor: true }), Link.configure({ openOnClick: false }), Placeholder.configure({ placeholder: '' })],
     shouldRerenderOnTransaction: true,
     content: normalizeEquationMarkup(note.content),
-    editorProps: {
+      editorProps: {
       attributes: { class: 'editor-content', spellcheck: 'true' },
-      transformPastedHTML: html => normalizePastedImages(normalizeEquationMarkup(html)),
+      // 1. Handles rich/HTML pastes (e.g. copied from browsers, ChatGPT, Notion)
+      transformPastedHTML: html => normalizePastedImages(normalizeEquationMarkup(convertMathInHtml(html))),
+      
+      // 2. Handles plain-text pastes (e.g. copied from VS Code, Notepad, terminal)
+      clipboardTextParser(text, $context, plainText, view) {
+        // Do not convert math inside pre/code blocks, or if text contains no '$'
+        if ($context.parent.type.spec.code || !text.includes('$')) return null
+        
+        const dom = document.createElement('div')
+        text.split(/(?:\r\n?|\n)+/).forEach(line => {
+          const p = dom.appendChild(document.createElement('p'))
+          const escaped = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+          p.innerHTML = convertMathDelimiters(escaped)
+        })
+        const parser = view.someProp('clipboardParser') || view.someProp('domParser') || ProseMirrorDOMParser.fromSchema(view.state.schema)
+        return parser.parseSlice(dom, { preserveWhitespace: true, context: $context })
+      },
       handlePaste(view, event) {
         const file = [...(event.clipboardData?.files || [])].find(item => item.type.startsWith('image/'))
         if (!file) return false
@@ -1285,6 +1336,11 @@ function buildExportHtml(note, settings, theme) {
     if (ratio) {
       node.style.height = 'auto'
       node.style.aspectRatio = ratio
+    }
+  })
+    doc.querySelectorAll('p').forEach(p => {
+    if (!p.hasChildNodes() || p.innerHTML.trim() === '') {
+      p.innerHTML = '<br>'
     }
   })
     doc.querySelectorAll('[data-math-inline],[data-math-block]').forEach(node => {
