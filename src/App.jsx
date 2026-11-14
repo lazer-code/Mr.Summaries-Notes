@@ -6,8 +6,8 @@ import { Extension, InputRule, Node, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { copyMedia, pasteClipboard } from './mediaClipboard'
-import { LineSpacing } from './lineSpacing'
-import { imageAspectRatio, imageWidthAttribute, mediaViewWidth, mediaWidth } from './mediaSizing'
+import { documentLineSpacing, LineSpacing } from './lineSpacing'
+import { imageAspectRatio, imageWidthAttribute, mediaViewWidth, mediaWidth, normalizePastedImages, resizeMediaDimensions } from './mediaSizing'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
@@ -166,12 +166,7 @@ function ResizableMediaView({ node, updateAttributes }) {
     const move = moveEvent => {
       const state = resizeRef.current
       if (!state) return
-      const horizontal = state.direction.includes('e') ? moveEvent.clientX - state.startX : state.startX - moveEvent.clientX
-      const vertical = state.direction.includes('s') ? moveEvent.clientY - state.startY : state.startY - moveEvent.clientY
-      let width = Math.max(96, Math.min(1400, state.width + horizontal))
-      let height = Math.max(64, Math.min(1000, state.height + vertical))
-      if (!state.free) height = width / state.ratio
-      updateAttributes({ width: `${Math.round(width)}px`, height: `${Math.round(height)}px` })
+      updateAttributes(resizeMediaDimensions(state, moveEvent, node.type.name))
     }
     const finish = () => {
       resizeRef.current = null
@@ -562,7 +557,7 @@ function ColorPicker({ label, value, onChange, compact = false }) {
   </div>
   if (compact) return <div ref={rootRef} className="color-picker color-picker-compact" aria-label={label}>
     <button type="button" className="color-toggle"     onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${label} palette`}><Palette size={14} style={{ color: value }} /><span className="color-toggle-dot" style={{ backgroundColor: value }} /></button>
-        {open && createPortal(<div ref={popRef} className="color-popover" style={{ position: 'fixed', top: anchor.top, left: anchor.left, right: 'auto', zIndex: 2000 }}>{controls}</div>, rootRef.current?.closest('.app-shell') || document.body)}
+        {open && createPortal(<div ref={popRef} className="color-popover" style={{ position: 'fixed', top: anchor.top, left: anchor.left, right: 'auto', zIndex: 2000 }}>{controls}</div>, rootRef.current?.closest('.app-shell, .app-root') || document.body)}
   </div>
   return <div className="color-picker" aria-label={label}>
     <span className="color-picker-label">{label}</span>
@@ -594,7 +589,7 @@ function HighlightButton({ editor, color, onColorChange }) {
     editor.chain().focus().setHighlight({ color: next }).run()
     setAnchor(null)
   }
-  const host = rootRef.current?.closest('.app-shell') || document.body
+  const host = rootRef.current?.closest('.app-shell, .app-root') || document.body
   return <div ref={rootRef} className="color-picker color-picker-compact highlight-control" onContextMenu={event => { event.preventDefault(); event.stopPropagation(); openPicker() }}>
     <button type="button" className={`icon-button ${editor.isActive('highlight') ? 'active' : ''}`} title="Highlight (right-click for colors)" aria-label="Highlight"
       onClick={() => editor.chain().focus().toggleHighlight({ color }).run()}>
@@ -627,13 +622,23 @@ function SelectionMenu({ editor, settings, setSettings }) {
     return () => { editor.off('selectionUpdate', update); window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update) }
   }, [editor])
   if (!visible) return null
-  return <div className="selection-menu" style={{ top: position.top, left: position.left }}>
+  return createPortal(<div className="selection-menu" style={{ top: position.top, left: position.left }}>
     <IconButton label="Bold" active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}><b>B</b></IconButton>
     <IconButton label="Italic" active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}><i>I</i></IconButton>
     <IconButton label="Underline" active={editor.isActive('underline')} onClick={() => editor.chain().focus().toggleUnderline().run()}><u>U</u></IconButton>
     <ColorPicker compact label="Text color" value={lastTextColor(settings)} onChange={color => { setSettings(current => ({ ...current, textColor: color })); editor.chain().focus().setColor(color).run() }} />
     <HighlightButton editor={editor} color={settings.highlightColor || defaultSettings.highlightColor} onColorChange={highlightColor => setSettings(current => ({ ...current, highlightColor }))} />
-  </div>
+    <LineSpacingSelect editor={editor} scope="selection" />
+  </div>, editor.view.dom.closest('.app-root') || document.body)
+}
+
+function LineSpacingSelect({ editor, scope }) {
+  const heading = editor.getAttributes('heading').level
+  const lineHeight = scope === 'document' ? documentLineSpacing(editor.state.doc) : editor.getAttributes(heading ? 'heading' : editor.isActive('codeBlock') ? 'codeBlock' : 'paragraph').lineHeight || ''
+  const label = scope === 'document' ? 'Document line spacing' : 'Selection line spacing'
+  return <select aria-label={label} title={label} value={lineHeight} onChange={event => editor.chain().focus().setLineSpacing(event.target.value || null, scope).run()}>
+    {lineHeight === 'mixed' && <option value="mixed" disabled>Line spacing</option>}<option value="">Line spacing: default</option>{['1', '1.15', '1.5', '2'].map(value => <option key={value} value={value}>{value}</option>)}{lineHeight && lineHeight !== 'mixed' && !['1', '1.15', '1.5', '2'].includes(lineHeight) && <option value={lineHeight}>{lineHeight}</option>}
+  </select>
 }
 
 function lastTextColor(settings) {
@@ -737,7 +742,6 @@ function Toolbar({ editor, settings, setSettings, onRawHtml, onInsertMath, onIns
   const textColor = lastTextColor(settings)
   const highlightColor = settings.highlightColor || defaultSettings.highlightColor
   const fontSize = editor.getAttributes('textStyle').fontSize || 'normal'
-  const lineHeight = editor.getAttributes(heading ? 'heading' : 'paragraph').lineHeight || ''
   return <div className="toolbar">
     <select aria-label="Block style" value={heading ? `h${heading}` : 'p'} onChange={e => {
       const v = e.target.value
@@ -748,9 +752,7 @@ function Toolbar({ editor, settings, setSettings, onRawHtml, onInsertMath, onIns
     <select aria-label="Text size" value={fontSize} onChange={e => {
       e.target.value === 'normal' ? editor.chain().focus().unsetFontSize().run() : editor.chain().focus().setFontSize(e.target.value).run()
     }}><option value="normal">Size</option>{['12px', '14px', '16px', '18px', '20px', '24px', '32px', '48px'].map(size => <option key={size} value={size}>{size.replace('px', '')}</option>)}{fontSize !== 'normal' && !['12px', '14px', '16px', '18px', '20px', '24px', '32px', '48px'].includes(fontSize) && <option value={fontSize}>{fontSize}</option>}</select>
-    <select aria-label="Line spacing" title="Line spacing" value={lineHeight} onChange={event => editor.chain().focus().setLineSpacing(event.target.value || null).run()}>
-      <option value="">Line spacing</option>{['1', '1.15', '1.5', '2'].map(value => <option key={value} value={value}>{value}</option>)}{lineHeight && !['1', '1.15', '1.5', '2'].includes(lineHeight) && <option value={lineHeight}>{lineHeight}</option>}
-    </select>
+    <LineSpacingSelect editor={editor} scope="document" />
     <span className="toolbar-separator" />
     <IconButton label="Bold" active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}><b>B</b></IconButton>
     <IconButton label="Italic" active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}><i>I</i></IconButton>
@@ -843,6 +845,26 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
     content: note.content,
     editorProps: {
       attributes: { class: 'editor-content', spellcheck: 'true' },
+      transformPastedHTML: normalizePastedImages,
+      handlePaste(view, event) {
+        const file = [...(event.clipboardData?.files || [])].find(item => item.type.startsWith('image/'))
+        if (!file) return false
+        const html = event.clipboardData.getData('text/html')
+        if (html && new DOMParser().parseFromString(html, 'text/html').body.textContent.trim()) return false
+        const { doc, selection } = view.state
+        const reader = new FileReader()
+        reader.onload = () => {
+          if (view.isDestroyed || view.state.doc !== doc) {
+            window.alert('The note changed before the image could be pasted. Please try again.')
+            return
+          }
+          const image = view.state.schema.nodes.image.create({ src: String(reader.result) })
+          view.dispatch(view.state.tr.setSelection(selection).replaceSelectionWith(image).scrollIntoView())
+        }
+        reader.onerror = () => window.alert(`Could not read the pasted image: ${errorMessage(reader.error, 'Clipboard read failed.')}`)
+        reader.readAsDataURL(file)
+        return true
+      },
       handleClick(view, event) {
         const target = event.target instanceof Element ? event.target.closest('.math-node') : null
         if (!target) return false
@@ -985,6 +1007,7 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange }) {
       { label: 'Align left', icon: AlignLeft, action: () => setMediaAttribute('image', { align: 'left' }) },
       { label: 'Align center', icon: AlignCenter, action: () => setMediaAttribute('image', { align: 'center' }) },
       { label: 'Align right', icon: AlignRight, action: () => setMediaAttribute('image', { align: 'right' }) },
+      { label: 'Original size', icon: ImageIcon, action: () => setMediaAttribute('image', { width: null, height: null }) },
       { label: 'Width 50%', icon: ImageIcon, action: () => setMediaAttribute('image', { width: '50%', height: null }) },
       { label: 'Width 100%', icon: ImageIcon, action: () => setMediaAttribute('image', { width: '100%', height: null }) },
       { label: 'Delete image', icon: Trash2, action: () => editor.chain().focus().deleteSelection().run() }

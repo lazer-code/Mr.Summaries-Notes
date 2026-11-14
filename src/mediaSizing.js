@@ -19,3 +19,25 @@ export function imageAspectRatio(width, height) {
 export function mediaViewWidth(node) {
   return node.type.name === 'image' && !node.attrs.width ? 'fit-content' : mediaWidth(node.attrs.width)
 }
+
+export function resizeMediaDimensions(state, event, type) {
+  const horizontal = state.direction.includes('e') ? event.clientX - state.startX : state.startX - event.clientX
+  const vertical = state.direction.includes('s') ? event.clientY - state.startY : state.startY - event.clientY
+  const minimum = type === 'image' ? 8 : 64
+  const width = Math.max(minimum, Math.min(1400, state.width + horizontal))
+  const height = state.free ? Math.max(minimum, Math.min(1000, state.height + vertical)) : width / state.ratio
+  return { width: `${Math.round(width)}px`, height: `${Math.round(height)}px` }
+}
+
+export function resetForeignImageSize(image) {
+  if (image.hasAttribute('data-align') && [...image.classList].some(name => /^media-align-(left|center|right)$/.test(name))) return
+  image.removeAttribute('width')
+  image.removeAttribute('height')
+  for (const property of ['width', 'height', 'min-width', 'min-height', 'max-width', 'max-height', 'aspect-ratio']) image.style.removeProperty(property)
+}
+
+export function normalizePastedImages(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  doc.querySelectorAll('img').forEach(resetForeignImageSize)
+  return doc.body.innerHTML
+}
