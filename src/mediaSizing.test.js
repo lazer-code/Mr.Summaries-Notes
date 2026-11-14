@@ -1,6 +1,42 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { imageAspectRatio, imageWidthAttribute, mediaViewWidth, resetForeignImageSize, resizeMediaDimensions } from './mediaSizing.js'
+import { imageAspectRatio, imageWidthAttribute, mediaAlignmentAttribute, mediaViewWidth, normalizePastedImages, resetForeignImageSize, resizeMediaDimensions } from './mediaSizing.js'
+
+test('new media defaults to center while saved alignment and legacy media are preserved', () => {
+  assert.equal(mediaAlignmentAttribute.default, 'center')
+  for (const align of ['left', 'center', 'right']) {
+    assert.equal(mediaAlignmentAttribute.parseHTML({ getAttribute: () => align }), align)
+    assert.deepEqual(mediaAlignmentAttribute.renderHTML({ align }), { 'data-align': align, class: `media-align-${align}` })
+  }
+  assert.equal(mediaAlignmentAttribute.parseHTML({ getAttribute: () => null }), 'left')
+})
+
+test('pasted media without an alignment is centered without changing explicit alignment', () => {
+  const media = [null, 'left', 'right'].map(align => ({
+    align,
+    classList: [],
+    style: { removeProperty() {} },
+    getAttribute(name) { return name === 'data-align' ? this.align : null },
+    setAttribute(name, value) { if (name === 'data-align') this.align = value },
+    hasAttribute(name) { return name === 'data-align' && this.align !== null },
+    removeAttribute() {}
+  }))
+  const original = globalThis.DOMParser
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return {
+        body: { innerHTML: 'normalized' },
+        querySelectorAll: selector => selector === 'img' ? [media[0]] : media
+      }
+    }
+  }
+  try {
+    assert.equal(normalizePastedImages('html'), 'normalized')
+    assert.deepEqual(media.map(item => item.align), ['center', 'left', 'right'])
+  } finally {
+    globalThis.DOMParser = original
+  }
+})
 
 test('unsized pasted images keep their intrinsic width instead of expanding', () => {
   const element = { getAttribute: () => null, style: { width: '' } }

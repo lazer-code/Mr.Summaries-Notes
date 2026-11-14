@@ -8,7 +8,7 @@ import { DOMParser as ProseMirrorDOMParser } from '@tiptap/pm/model'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { copyMedia, pasteClipboard } from './mediaClipboard'
 import { documentLineSpacing, LineSpacing } from './lineSpacing'
-import { imageAspectRatio, imageWidthAttribute, mediaViewWidth, mediaWidth, normalizePastedImages, resizeMediaDimensions } from './mediaSizing'
+import { imageAspectRatio, imageWidthAttribute, mediaAlignmentAttribute, mediaViewWidth, mediaWidth, normalizePastedImages, resizeMediaDimensions } from './mediaSizing'
 import { findDocumentMatches, revealSearchMatch, searchShortcut } from './searchMatches'
 import { isTauri } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
@@ -120,7 +120,7 @@ const mediaViewOptions = {
   })
 }
 
-const VideoNode = Node.create({
+export const VideoNode = Node.create({
   name: 'video',
   group: 'block',
   atom: true,
@@ -129,7 +129,7 @@ const VideoNode = Node.create({
   addAttributes: () => ({
     src: { default: '' },
     controls: { default: true },
-    align: { default: 'left' },
+    align: mediaAlignmentAttribute,
     width: { default: '100%' },
     height: { default: null }
   }),
@@ -138,11 +138,11 @@ const VideoNode = Node.create({
   addNodeView: () => ReactNodeViewRenderer(ResizableMediaView, mediaViewOptions)
 })
 
-const MediaImage = Image.extend({
+export const MediaImage = Image.extend({
   addAttributes() {
     return {
       ...(this.parent?.() || {}),
-      align: { default: 'left', parseHTML: element => element.getAttribute('data-align') || 'left', renderHTML: attrs => ({ 'data-align': attrs.align, class: `media-align-${attrs.align}` }) },
+      align: mediaAlignmentAttribute,
       width: imageWidthAttribute,
       height: { default: null, parseHTML: element => element.getAttribute('height') || element.style.height || null, renderHTML: attrs => {
         const ratio = imageAspectRatio(attrs.width, attrs.height)
@@ -818,6 +818,8 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
   const [rawHtml, setRawHtml] = useState(note.content)
   const [equation, setEquation] = useState(null)
   const [contextMenu, setContextMenu] = useState(null)
+  const [tocOpen, setTocOpen] = useState(() => localStorage.getItem('uninotes-toc-open') !== '0')
+  const [tocSide, setTocSide] = useState(() => localStorage.getItem('uninotes-toc-side') === 'left' ? 'left' : 'right')
   const saveTimer = useRef()
   const equationRef = useRef(null)
   useEffect(() => { equationRef.current = equation }, [equation])
@@ -1110,16 +1112,20 @@ function NoteEditor({ note, settings, setSettings, onSave, onMetaChange, onEdito
       <MetaSwitch label="Direction" options={[['ltr', 'LTR'], ['rtl', 'RTL']]} value={note.defaultDirection === 'rtl' ? 'rtl' : 'ltr'} onChange={v => onMetaChange?.({ defaultDirection: v })} />
     </section>
     <Toolbar editor={editor} settings={settings} setSettings={setSettings} onInsertMath={insertMath} onInsertMedia={insertMedia} onMediaAlign={setMediaAlign} onRawHtml={() => { setRawHtml(editor?.getHTML() || rawHtml); setRaw(!raw) }} />
-    <div className="editor-surface" onContextMenu={event => {
-      if (raw || !editor) return
-      event.preventDefault()
-      const menu = getContextMenu(event)
-      if (!['Equation', 'Graph'].includes(menu.title)) menu.items.push({ label: 'Paste', icon: ClipboardPaste, action: () => clipboardAction(() => pasteClipboard(editor)) })
-      setContextMenu(menu)
-    }}>
-      {raw ? <textarea className="raw-editor" value={rawHtml} onChange={e => { setRawHtml(e.target.value); onSave(e.target.value) }} /> : <><EditorContent editor={editor} />{editor && <SelectionMenu editor={editor} settings={settings} setSettings={setSettings} />}</>}
+    <div className="document-area">
+      <div className={`document-layout side-${tocSide}`}>
+        <div className="editor-surface" onContextMenu={event => {
+          if (raw || !editor) return
+          event.preventDefault()
+          const menu = getContextMenu(event)
+          if (!['Equation', 'Graph'].includes(menu.title)) menu.items.push({ label: 'Paste', icon: ClipboardPaste, action: () => clipboardAction(() => pasteClipboard(editor)) })
+          setContextMenu(menu)
+        }}>
+          {raw ? <textarea className="raw-editor" value={rawHtml} onChange={e => { setRawHtml(e.target.value); onSave(e.target.value) }} /> : <><EditorContent editor={editor} />{editor && <SelectionMenu editor={editor} settings={settings} setSettings={setSettings} />}</>}
+        </div>
+        {editor && !raw && <TocPanel editor={editor} direction={note.defaultDirection || 'ltr'} open={tocOpen} setOpen={setTocOpen} side={tocSide} setSide={setTocSide} />}
+      </div>
     </div>
-    {editor && !raw && <TocPanel editor={editor} direction={note.defaultDirection || 'ltr'} />}
     <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     {equation && <EquationDock equation={equation} onChange={latex => setEquation(current => current ? { ...current, latex } : current)} onApply={applyEquation} onClose={closeEquation} />}
   </main>
@@ -1130,9 +1136,7 @@ function MetaSwitch({ label, options, value, onChange }) {
   return <div className="meta-switch"><span>{label}</span><button type="button" role="switch" aria-checked={value === options[1][0]} onClick={() => onChange(next)}>{options.map(o => <i key={o[0]} className={o[0] === value ? 'on' : ''}>{o[1]}</i>)}</button></div>
 }
 
-function TocPanel({ editor, direction }) {
-  const [open, setOpen] = useState(() => localStorage.getItem('uninotes-toc-open') !== '0')
-  const [side, setSide] = useState(() => localStorage.getItem('uninotes-toc-side') === 'left' ? 'left' : 'right')
+export function TocPanel({ editor, direction, open, setOpen, side, setSide }) {
   const [top, setTop] = useState(() => Number(localStorage.getItem('uninotes-toc-top')) || 100)
   const [holding, setHolding] = useState(false)
   const dragged = useRef(false)
@@ -1192,11 +1196,11 @@ function TocPanel({ editor, direction }) {
     setTimeout(() => { if (tocFlashKey.getState(editor.state)?.id === id) editor.view.dispatch(editor.state.tr.setMeta(tocFlashKey, null)) }, 3000)
     editor.chain().setTextSelection(pos + 1).run()
   }
-  if (!open) return <button className={`toc-toggle side-${side}`} onClick={toggle} title="Show table of contents" style={{ top }}><ListTree size={16} /></button>
-  return <nav className={`toc-panel side-${side}${holding ? ' dragging' : ''}`} aria-label="Table of contents" dir={direction} style={{ top }} onPointerDown={startDrag} onClickCapture={e => { if (dragged.current) { e.preventDefault(); e.stopPropagation() } }}>
-    <div className="toc-head" title="Press and hold, then drag up or down to move"><span><button onClick={flip} aria-label="Move to other side" title={side === 'left' ? 'Move to right' : 'Move to left'}><ArrowLeftRight size={14} /></button><button onClick={toggle} aria-label="Hide table of contents"><X size={14} /></button></span></div>
+  if (!open) return <div className="toc-dock collapsed"><button className={`toc-toggle side-${side}`} onClick={toggle} aria-label="Show table of contents" title="Show table of contents" style={{ top }}><ListTree size={16} /></button></div>
+  return <div className="toc-dock"><nav className={`toc-panel side-${side}${holding ? ' dragging' : ''}`} aria-label="Table of contents" dir={direction} style={{ top }} onClickCapture={e => { if (dragged.current) { e.preventDefault(); e.stopPropagation() } }}>
+    <div className="toc-head" title="Press and hold, then drag up or down to move" onPointerDown={startDrag}><strong>Contents</strong><span><button onClick={flip} aria-label={side === 'left' ? 'Move contents to right' : 'Move contents to left'} title={side === 'left' ? 'Move to right' : 'Move to left'}><ArrowLeftRight size={14} /></button><button onClick={toggle} aria-label="Hide table of contents"><X size={14} /></button></span></div>
     {headings.length === 0 ? <p className="toc-empty">Add headings to build a table of contents.</p> : <ul>{headings.map(h => <li key={h.pos} className={`lvl-${h.level}`} style={{ paddingInlineStart: (h.level - 1) * 12 }}><button onClick={() => jump(h.pos)} title={h.text}><span className="toc-num">{h.number.slice(0, -1).split('.').pop() + '.'}</span>{h.text}</button></li>)}</ul>}
-  </nav>
+  </nav></div>
 }
 
 function folderTreeFromPaths(paths) {
