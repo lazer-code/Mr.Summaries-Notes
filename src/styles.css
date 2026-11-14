@@ -642,3 +642,10 @@ header.topbar{display:none!important}
 .search-result-group-title{padding:8px 9px 3px;color:var(--p-text);font-size:11px;font-weight:600;overflow-wrap:anywhere}
 .search-results .search-match{background:#ffdf71;color:#302000;font-weight:inherit;border-radius:2px}
 .theme-dark .search-results .search-match{background:#6e5a10;color:#fff4c2}
+
+.theme-light .app-shell .workspace-body,.theme-light .app-shell .editor-pane{background:#edeff2}
+.theme-dark .app-shell .workspace-body,.theme-dark .app-shell .editor-pane{background:#101012}
+.editor-pane .editor-surface{width:100%;max-width:920px;margin:0 auto;padding:clamp(24px,5vw,56px);border:1px solid var(--p-line-2);background:var(--p-raised);box-shadow:0 2px 8px #0000000c,0 12px 30px #0000000d}
+.theme-dark .editor-pane .editor-surface{background:#1b1b1f;border-color:#34343b;box-shadow:0 2px 8px #0004,0 12px 30px #0003}
+.theme-light .editor-pane .toolbar{box-shadow:0 -12px 0 #edeff2,0 8px 12px -8px rgba(0,0,0,.12)}
+@media print{.editor-pane .editor-surface,.theme-dark .editor-pane .editor-surface{max-width:none;padding:0;border:0;box-shadow:none;background:transparent}.theme-light .editor-pane .toolbar{box-shadow:none}}
