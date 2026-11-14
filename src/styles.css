@@ -669,3 +669,11 @@ header.topbar{display:none!important}
   .document-layout.side-right .toc-toggle{margin-left:auto}
 }
 @media print{.document-layout{display:block}.document-layout>.toc-dock{display:none}}
+.toc-panel li button[aria-current="location"]{background:color-mix(in srgb,var(--accent) 18%,var(--p-panel));box-shadow:inset 3px 0 var(--accent);font-weight:600}
+.toc-panel[dir="rtl"] li button[aria-current="location"]{box-shadow:inset -3px 0 var(--accent)}
+.markdown-conversion{width:min(520px,94vw);height:auto;max-height:90vh;overflow:auto}
+.markdown-conversion-body{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.markdown-conversion-body p{flex-basis:100%;margin:8px 0;color:var(--p-muted)}
+.markdown-conversion-body span{font-size:12px;overflow-wrap:anywhere;min-width:0}
+.markdown-conversion footer{flex-wrap:wrap}
+.markdown-conversion button:disabled{opacity:.5;cursor:not-allowed}
