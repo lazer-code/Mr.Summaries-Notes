@@ -7,6 +7,7 @@ import { getSchema } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import postcss from 'postcss'
 import { createServer } from 'vite'
+import { normalizeEquationMarkup } from './equationMarkup.js'
 
 test('inline equations preserve their position and use an inline node view in RTL text', async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
@@ -28,9 +29,30 @@ test('inline equations preserve their position and use an inline node view in RT
     const block = schema.nodes.math.create({ latex: 'x^2', display: true })
     const blockView = renderToStaticMarkup(React.createElement(MathNodeView, { node: block, getPos: () => 1 }))
     assert.match(blockView, /^<div[^>]*class="math-node math-block"/)
+    const blockHtml = MathNode.config.renderHTML({ node: block, HTMLAttributes: {} })
+    assert.equal(blockHtml[0], 'span')
+    assert.equal(blockHtml[1].style, 'display:block')
+    assert.ok(schema.nodes.math.spec.parseDOM.some(rule => rule.tag === 'span[data-math-block]'))
+    assert.ok(schema.nodes.math.spec.parseDOM.some(rule => rule.tag === 'div[data-math-block]'))
   } finally {
     await server.close()
   }
+})
+
+test('legacy block equations are normalized without removing intentional blank paragraphs', () => {
+  const legacy = '<p>before<div latex="x&gt;0" display="true" data-math-block="x&gt;0"></div>after</p><p></p><p><div data-math-block="y" title="a > b"></div></p><div title=" data-math-block=y"></div>'
+  assert.equal(normalizeEquationMarkup(legacy), '<p>before<span latex="x&gt;0" display="true" data-math-block="x&gt;0"></span>after</p><p></p><p><span data-math-block="y" title="a > b"></span></p><div title=" data-math-block=y"></div>')
+})
+
+test('block equations use text-sized scrollable layouts without extra gaps', () => {
+  const css = postcss.parse(readFileSync(new URL('./styles.css', import.meta.url), 'utf8'))
+  const rule = selector => css.nodes.findLast(node => node.type === 'rule' && node.selectors.includes(selector))
+  const has = (node, prop, value) => node.nodes.some(decl => decl.prop === prop && decl.value === value)
+  assert.ok(has(rule('.math-node.math-block'), 'overflow-x', 'auto'))
+  assert.ok(has(rule('.math-node.math-block'), 'margin', '0'))
+  assert.ok(has(rule('.math-node.math-block math-field'), 'font-size', '1em'))
+  assert.ok(has(rule('.math-node.math-block math-field'), 'min-width', 'max-content'))
+  assert.ok(has(rule('.editor-content p:has(> .node-math > .math-block):has(+ p > .node-math > .math-block)'), 'margin-bottom', '0'))
 })
 
 test('inline math inherits sentence color and isolates left-to-right math in RTL text', () => {
