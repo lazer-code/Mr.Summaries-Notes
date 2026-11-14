@@ -632,3 +632,8 @@ header.topbar{display:none!important}
 
 .tab{user-select:none;touch-action:none}
 .tab.dragging{opacity:.55;cursor:grabbing}
+
+.editor-content li{margin:2px 0}
+.editor-content li>p{margin:0;line-height:1.5}
+.editor-content li>p+p{margin-top:.5em}
+.editor-content li>ul,.editor-content li>ol{margin:4px 0}
