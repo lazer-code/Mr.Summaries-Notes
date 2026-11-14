@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { markdownOutputName, markdownToHtml, requireHtmlPath } from './markdownConversion.js'
+import { markdownOutputName, markdownToHtml, requireHtmlPath, resolveMediaReference } from './markdownConversion.js'
 
 test('Markdown is converted into a standalone HTML document with a safe title', () => {
   const html = markdownToHtml('# Hello\n\nA **bold** word and [link](https://example.com).\n\n- one\n- two\n\n```js\nconst x = 1 < 2\n```', 'C:\\notes\\A & B.md', value => value)
@@ -30,4 +30,28 @@ test('converted Markdown is passed through the HTML sanitizer', () => {
   assert.match(input, /<script>/)
   assert.doesNotMatch(html, /<script>/)
   assert.match(html, /<h1>Safe<\/h1>/)
+})
+
+test('inline and display LaTeX math render as MathML', () => {
+  const html = markdownToHtml('Inline $x^2$ and cost $5 or $6.\n\n$$\n\\frac{a}{b}\n$$', 'm.md', v => v)
+  assert.match(html, /<math[^>]*>[\s\S]*<msup>/)
+  assert.match(html, /<math[^>]*display="block"/)
+  assert.doesNotMatch(html, /\$\$/)
+  assert.match(html, /cost \$5 or \$6/)
+})
+
+test('images and videos are rendered and keep alt text and controls', () => {
+  const html = markdownToHtml('![A cat](cat.png "Cat")\n\n![Demo clip](clips/demo.mp4)', 'm.md', v => v)
+  assert.match(html, /<img[^>]*src="cat.png"[^>]*alt="A cat"/)
+  assert.match(html, /<video[^>]*controls[^>]*src="clips\/demo.mp4"[^>]*aria-label="Demo clip"/)
+})
+
+test('relative media paths resolve from the source folder when the output is elsewhere', () => {
+  const opts = { sourcePath: 'C:\\notes\\sub\\a.md', outputPath: 'C:\\out\\html\\a.html' }
+  const html = markdownToHtml('![x](../img/my%20pic.png)\n\n![v](vid.webm)\n\n![r](https://e.com/a.png)', 'a.md', v => v, opts)
+  assert.match(html, /src="\.\.\/\.\.\/notes\/img\/my%20pic.png"/)
+  assert.match(html, /src="\.\.\/\.\.\/notes\/sub\/vid.webm"/)
+  assert.match(html, /src="https:\/\/e.com\/a.png"/)
+  assert.equal(resolveMediaReference('a.png', 'C:\\n\\a.md', 'D:\\o\\a.html'), 'file:///C:/n/a.png')
+  assert.equal(resolveMediaReference('a.png', '/n/a.md', '/n/a.html'), 'a.png')
 })

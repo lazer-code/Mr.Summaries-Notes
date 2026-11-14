@@ -32,6 +32,7 @@
     "@tiptap/react": "^3.34.0",
     "@tiptap/starter-kit": "^3.34.0",
     "dompurify": "^3.4.17",
+    "katex": "^0.16.47",
     "lucide-react": "^0.468.0",
     "marked": "^15.0.12",
     "mathlive": "^0.111.4",
