@@ -144,6 +144,7 @@ body{overflow-x:hidden}.workspace-body,.editor-pane{min-width:0}.editor-content{
 .toc-head{cursor:default}.toc-head:active{cursor:default}
 .sidebar-tools{display:flex;gap:6px;padding:10px 6px 0}
 .app-root{height:100vh;min-height:0;overflow:hidden}.app-root>.app-shell{overflow:hidden;min-height:0}.app-shell .sidebar{overflow-y:auto;min-height:0}.app-shell .workspace{min-height:0;overflow:hidden}.app-shell .workspace-body{min-height:0;overflow-y:auto}
+.app-shell .workspace{isolation:isolate}
 
 .collapsed-tools{flex-direction:column;align-items:center;margin-top:auto;padding:10px 0 0}
 
