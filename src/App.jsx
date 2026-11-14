@@ -24,7 +24,7 @@ import TableCell from '@tiptap/extension-table-cell'
 import TextAlign from '@tiptap/extension-text-align'
 import zumnariesLogo from './assets/zumnaries-logo.png'
 import {
-  AlignCenter, AlignLeft, AlignRight, Check, ChevronDown, ChevronRight, Code2, Eraser, File, FilePlus2, Folder, FolderPlus,
+  AlignCenter, AlignLeft, AlignRight, AlignVerticalSpaceAround, Check, ChevronDown, ChevronRight, Code2, Eraser, File, FilePlus2, Folder, FolderPlus,
   Image as ImageIcon, Link2, Minus, Quote, Table2, Video, Copy, Scissors, ClipboardPaste, Palette,
   Keyboard, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings,
   Sun, Moon, Trash2, Upload, X, Highlighter, FolderOpen, Printer, Download, ListTree, ArrowLeftRight, Pin
@@ -632,13 +632,17 @@ function SelectionMenu({ editor, settings, setSettings }) {
   </div>, editor.view.dom.closest('.app-root') || document.body)
 }
 
-function LineSpacingSelect({ editor, scope }) {
+export function LineSpacingSelect({ editor, scope }) {
   const heading = editor.getAttributes('heading').level
   const lineHeight = scope === 'document' ? documentLineSpacing(editor.state.doc) : editor.getAttributes(heading ? 'heading' : editor.isActive('codeBlock') ? 'codeBlock' : 'paragraph').lineHeight || ''
   const label = scope === 'document' ? 'Document line spacing' : 'Selection line spacing'
-  return <select aria-label={label} title={label} value={lineHeight} onChange={event => editor.chain().focus().setLineSpacing(event.target.value || null, scope).run()}>
-    {lineHeight === 'mixed' && <option value="mixed" disabled>Line spacing</option>}<option value="">Line spacing: default</option>{['1', '1.15', '1.5', '2'].map(value => <option key={value} value={value}>{value}</option>)}{lineHeight && lineHeight !== 'mixed' && !['1', '1.15', '1.5', '2'].includes(lineHeight) && <option value={lineHeight}>{lineHeight}</option>}
-  </select>
+  const values = ['0.75', '1', '1.1', '1.15', '1.2', '1.25', '1.3', '1.4', '1.5', '1.6', '1.75', '2', '2.25', '2.5', '3']
+  return <span className="line-spacing-control" title={label}>
+    <AlignVerticalSpaceAround size={16} aria-hidden="true" />
+    <select aria-label={label} title={label} value={lineHeight} onChange={event => editor.chain().focus().setLineSpacing(event.target.value || null, scope).run()}>
+      {lineHeight === 'mixed' && <option value="mixed" disabled>Mixed</option>}<option value="">Default</option>{values.map(value => <option key={value} value={value}>{value}</option>)}{lineHeight && lineHeight !== 'mixed' && !values.includes(lineHeight) && <option value={lineHeight}>{lineHeight}</option>}
+    </select>
+  </span>
 }
 
 function lastTextColor(settings) {
